@@ -470,9 +470,11 @@ impl<'a> TerminalView<'a> {
                 return Some(Command::Write(seq.as_bytes().to_vec()));
             },
             BindingAction::Paste => {
+                // Patch: upstream sent the clipboard as `Command::Write`, i.e.
+                // as typed keys, so programs never saw a bracketed paste. The
+                // backend encodes it for the terminal's current mode.
                 if let Some(data) = clipboard.read(ClipboardKind::Standard) {
-                    let input: Vec<u8> = data.bytes().collect();
-                    return Some(Command::Write(input));
+                    return Some(Command::Paste(data));
                 }
             },
             BindingAction::Copy => {
@@ -1223,6 +1225,58 @@ fn corner_inset(radius: f32, depth: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn command_v_pastes_the_clipboard_instead_of_typing_it() {
+        use super::*;
+        use crate::settings::{BackendSettings, Settings};
+
+        struct Clipboard;
+        impl iced_graphics::core::Clipboard for Clipboard {
+            fn read(&self, _kind: ClipboardKind) -> Option<String> {
+                Some("one\ntwo".to_owned())
+            }
+            fn write(&mut self, _kind: ClipboardKind, _contents: String) {}
+        }
+
+        let settings = Settings {
+            backend: BackendSettings {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), "exec cat".into()],
+                ..BackendSettings::default()
+            },
+            ..Settings::default()
+        };
+        let term = Terminal::new(0, settings).unwrap();
+        let view = TerminalView {
+            term: &term,
+            dynamic_padding_scale: None,
+            backing_scale: 1.0,
+            corner_radius: Radius::default(),
+        };
+        let mut state = TerminalViewState::new();
+        state.keyboard_modifiers = Modifiers::COMMAND;
+        let command_v = iced::keyboard::Event::KeyPressed {
+            key: Key::Character("v".into()),
+            modified_key: Key::Character("v".into()),
+            physical_key: iced_core::keyboard::key::Physical::Code(
+                iced_core::keyboard::key::Code::KeyV,
+            ),
+            location: iced_core::keyboard::Location::Standard,
+            modifiers: Modifiers::COMMAND,
+            text: None,
+            repeat: false,
+        };
+
+        // A `Command::Write` would reach the program as typed keys; a paste
+        // lets the backend bracket it for programs that ask.
+        let command =
+            view.handle_keyboard_event(&mut state, &mut Clipboard, &command_v);
+        assert!(
+            matches!(&command, Some(Command::Paste(text)) if text == "one\ntwo"),
+            "{command:?}"
+        );
+    }
+
     #[test]
     fn centers_retina_grid_without_rounding_to_logical_pixels() {
         assert_eq!(super::center_grid(792.0, 7.5, 2.0), (787.5, 2.0));
