@@ -16,7 +16,7 @@
 //! | `sessions` | tmux session activity badges |
 //! | `terminal_pane` | The embedded terminal's connection state |
 //! | `unavailable` | The list of a project's unavailable worktrees |
-//! | `creation` | The New Project / New Worktree form (a nested component) |
+//! | `creation` | The New Worktree form (a nested component) |
 //! | `managed` | Managed worktrees: the agent pane and its bridge sessions |
 //! | `sidebar` | Sidebar state and view |
 //! | `project_list` | Sidebar project drag-and-drop |
@@ -51,7 +51,7 @@ mod tests;
 use crate::{
     actions::DirectoryAction,
     config::{ProjectBookmark, Store},
-    create::{self, ProjectChoice},
+    create,
     git::{Checkout, Worktree},
     pull_request::PullRequest,
     settings,
@@ -92,6 +92,7 @@ pub struct ProjectId(usize);
 pub enum PickMode {
     Add,
     Replace(ProjectId),
+    /// The parent folder for a new worktree.
     CreateParent,
 }
 
@@ -193,11 +194,9 @@ pub enum Message {
     Pick(PickMode),
     FolderPicked(PickMode, Option<PathBuf>),
     Discovered(PickMode, Result<Checkout, String>),
-    ProjectChoice(ProjectChoice),
     NewWorktree(ProjectId),
-    /// An edit in the New Project / New Worktree form.
+    /// An edit in the New Worktree form.
     Creation(create::Message),
-    ProjectCreated(Result<Checkout, String>),
     WorktreeCreated(ProjectId, Result<PathBuf, String>),
     Refresh,
     /// The window gained focus: refresh automatically.

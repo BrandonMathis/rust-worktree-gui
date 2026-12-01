@@ -1,34 +1,14 @@
 use crate::{app::ProjectId, git::Checkout};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProjectChoice {
-    New,
-    Existing,
-}
-
-impl std::fmt::Display for ProjectChoice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::New => "New Project…",
-            Self::Existing => "Add Existing Repository…",
-        })
-    }
-}
-
-#[derive(Clone)]
-pub enum Kind {
-    Project,
-    Worktree {
-        project: ProjectId,
-        anchor: Checkout,
-        source: PathBuf,
-    },
-}
-
+/// The New Worktree form. Projects are never created here: **Add Project**
+/// only bookmarks a folder that already holds a Git checkout.
 #[derive(Clone)]
 pub struct Draft {
-    pub kind: Kind,
+    pub project: ProjectId,
+    pub anchor: Checkout,
+    /// The checkout the base ref is resolved from.
+    pub source: PathBuf,
     pub parent: PathBuf,
     pub name: String,
     pub branch: String,
@@ -73,9 +53,11 @@ impl Draft {
         None
     }
 
-    pub fn new(kind: Kind, parent: PathBuf) -> Self {
+    pub fn new(project: ProjectId, anchor: Checkout, source: PathBuf, parent: PathBuf) -> Self {
         Self {
-            kind,
+            project,
+            anchor,
+            source,
             parent,
             name: String::new(),
             branch: String::new(),
@@ -86,9 +68,6 @@ impl Draft {
     }
 
     pub fn suggested_name(&self) -> String {
-        let Kind::Worktree { anchor, .. } = &self.kind else {
-            return String::new();
-        };
         let branch: String = self
             .branch
             .trim()
@@ -105,7 +84,8 @@ impl Draft {
         if branch.is_empty() {
             return String::new();
         }
-        let repo = anchor
+        let repo = self
+            .anchor
             .root
             .file_name()
             .and_then(|name| name.to_str())
@@ -117,7 +97,7 @@ impl Draft {
         if !self.parent.is_absolute() {
             return Err("Choose a location first.");
         }
-        if matches!(self.kind, Kind::Worktree { .. }) && self.branch.trim().is_empty() {
+        if self.branch.trim().is_empty() {
             return Err("Enter a name for the new branch.");
         }
         let suggested = self.suggested_name();

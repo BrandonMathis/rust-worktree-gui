@@ -103,15 +103,13 @@ fn missing_anchor_is_an_error_but_a_live_checkout_can_replace_it() {
 }
 
 #[test]
-fn creating_a_project_initializes_git_without_overwriting_an_existing_folder() {
+fn creating_a_worktree_in_a_repository_without_commits_asks_for_a_first_commit() {
     let tmp = tempfile::tempdir().unwrap();
     let parent = tmp.path().canonicalize().unwrap();
     let folder = parent.join("New project");
-    let checkout = git::new_project(&folder).unwrap();
-    assert_eq!(checkout.root, folder);
-    assert_eq!(git::discover(&folder).unwrap(), checkout);
-    assert_eq!(git::inventory(&checkout).unwrap().len(), 1);
-    assert!(git::new_project(&folder).is_err());
+    std::fs::create_dir(&folder).unwrap();
+    run_git(&folder, &["init", "-q"]);
+    let checkout = git::discover(&folder).unwrap();
     let error =
         git::add_worktree(&checkout, &folder, "first", &parent.join("first"), "HEAD").unwrap_err();
     assert!(error.contains("make its first commit"));

@@ -2,8 +2,9 @@
 //! worktree header.
 
 use super::widgets::single_line;
-use super::{App, Message, Project, Selection, SidebarZone, WORKTREE_NAME_INPUT, pull_requests};
-use crate::create::ProjectChoice;
+use super::{
+    App, Message, PickMode, Project, Selection, SidebarZone, WORKTREE_NAME_INPUT, pull_requests,
+};
 use crate::git::Worktree;
 use crate::icons;
 use crate::style::{self, Button, Corners, Panel};
@@ -114,22 +115,13 @@ impl App {
                     row![self.show_sidebar_button(), text("Open a project").size(20)]
                         .spacing(if self.sidebar_visible { 0 } else { 5 })
                         .align_y(Center),
-                    text("Create a project or add an existing Git repository.").color(p.muted()),
-                    row![
-                        button(text("New Project…").size(13))
-                            .style(style::button(p, Button::Primary))
-                            .on_press_maybe(
-                                self.can_start_creation()
-                                    .then_some(Message::ProjectChoice(ProjectChoice::New))
-                            ),
-                        button(text("Add Existing Repository…").size(13))
-                            .style(style::button(p, Button::Secondary))
-                            .on_press_maybe(
-                                self.can_start_creation()
-                                    .then_some(Message::ProjectChoice(ProjectChoice::Existing))
-                            ),
-                    ]
-                    .spacing(6),
+                    text("Add a folder that holds a Git repository.").color(p.muted()),
+                    button(text("Add Project…").size(13))
+                        .style(style::button(p, Button::Primary))
+                        .on_press_maybe(
+                            self.can_start_creation()
+                                .then_some(Message::Pick(PickMode::Add))
+                        ),
                 ]
                 .spacing(7),
             )

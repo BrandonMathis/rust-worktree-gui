@@ -111,26 +111,6 @@ pub fn inventory(anchor: &Checkout) -> Result<Vec<Worktree>, String> {
     Ok(worktrees)
 }
 
-pub fn new_project(destination: &Path) -> Result<Checkout, String> {
-    std::fs::create_dir(destination)
-        .map_err(|error| format!("Could not create {}: {error}", destination.display()))?;
-    if let Err(error) = git_args_with(
-        destination,
-        &[OsStr::new("init"), OsStr::new("--quiet")],
-        CHECKOUT_TIMEOUT,
-    ) {
-        // Never remove files or an existing directory on failure.
-        let _ = std::fs::remove_dir(destination);
-        return Err(error);
-    }
-    discover(destination).map_err(|error| {
-        format!(
-            "Git was initialized in {}, but it could not be opened: {error}",
-            destination.display()
-        )
-    })
-}
-
 pub fn add_worktree(
     anchor: &Checkout,
     source: &Path,

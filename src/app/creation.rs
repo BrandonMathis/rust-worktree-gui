@@ -1,10 +1,10 @@
-//! The New Project / New Worktree flow. The form's own state and edits live in
+//! The New Worktree flow. The form's own state and edits live in
 //! the nested component `create::Draft`; this module opens it, acts on its
 //! `Outcome`s, and draws it.
 
 use super::{App, Message, PickMode, ProjectId, background};
-use crate::create::{self, ProjectChoice};
-use crate::git::{self, Checkout};
+use crate::create;
+use crate::git;
 use crate::style::{self, Button, Corners, Panel};
 use iced::widget::{button, column, container, operation, row, scrollable, text, text_input};
 use iced::{Center, Element, Fill, Task};
@@ -19,27 +19,6 @@ impl App {
             && !self.picking
             && self.creation.is_none()
             && self.pending_confirmation.is_none()
-    }
-
-    pub(super) fn project_choice(&mut self, choice: ProjectChoice) -> Task<Message> {
-        if !self.can_start_creation() {
-            return Task::none();
-        }
-        match choice {
-            ProjectChoice::Existing => self.update(Message::Pick(PickMode::Add)),
-            ProjectChoice::New => {
-                let parent = self
-                    .selected()
-                    .and_then(|(project, _)| project.checkout.root.parent().map(Path::to_path_buf))
-                    .or_else(|| {
-                        directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
-                    })
-                    .unwrap_or_default();
-                self.creation = Some(create::Draft::new(create::Kind::Project, parent));
-                self.notice = None;
-                operation::focus(CREATE_NAME_INPUT)
-            }
-        }
     }
 
     pub(super) fn new_worktree(&mut self, id: ProjectId) -> Task<Message> {
@@ -64,11 +43,9 @@ impl App {
                 .map(Path::to_path_buf)
                 .unwrap_or_default();
             self.creation = Some(create::Draft::new(
-                create::Kind::Worktree {
-                    project: id,
-                    anchor: project.checkout.clone(),
-                    source,
-                },
+                id,
+                project.checkout.clone(),
+                source,
                 parent,
             ));
             self.notice = None;
@@ -116,42 +93,18 @@ impl App {
         };
         draft.submitting = true;
         self.notice = None;
-        match &draft.kind {
-            create::Kind::Project => {
-                background(move || git::new_project(&path), Message::ProjectCreated)
-            }
-            create::Kind::Worktree {
-                project,
-                anchor,
-                source,
-            } => {
-                let (project, anchor, source) = (*project, anchor.clone(), source.clone());
-                let branch = draft.branch.trim().to_owned();
-                let base = if draft.base.trim().is_empty() {
-                    "HEAD"
-                } else {
-                    draft.base.trim()
-                }
-                .to_owned();
-                background(
-                    move || git::add_worktree(&anchor, &source, &branch, &path, &base),
-                    move |result| Message::WorktreeCreated(project, result),
-                )
-            }
+        let (project, anchor, source) = (draft.project, draft.anchor.clone(), draft.source.clone());
+        let branch = draft.branch.trim().to_owned();
+        let base = if draft.base.trim().is_empty() {
+            "HEAD"
+        } else {
+            draft.base.trim()
         }
-    }
-
-    pub(super) fn project_created(&mut self, result: Result<Checkout, String>) -> Task<Message> {
-        match result {
-            Ok(checkout) => {
-                self.creation = None;
-                self.finish_bookmark(PickMode::Add, Ok(checkout))
-            }
-            Err(error) => {
-                self.creation_error(error);
-                Task::none()
-            }
-        }
+        .to_owned();
+        background(
+            move || git::add_worktree(&anchor, &source, &branch, &path, &base),
+            move |result| Message::WorktreeCreated(project, result),
+        )
     }
 
     pub(super) fn worktree_created(
@@ -198,12 +151,6 @@ impl App {
         corners: Corners,
     ) -> Element<'a, Message> {
         let p = self.palette();
-        let worktree = matches!(draft.kind, create::Kind::Worktree { .. });
-        let title = if worktree {
-            "New Worktree"
-        } else {
-            "New Project"
-        };
         let ready = !draft.submitting && !self.picking;
         // Wraps a form message into the app's `Message`, like passing
         // `dispatch` down to a child component in React.
@@ -214,78 +161,70 @@ impl App {
             column![text(label).size(12).color(p.muted()), input].spacing(3)
         };
         let mut form = column![
-            row![self.show_sidebar_button(), text(title).size(18)]
+            row![self.show_sidebar_button(), text("New Worktree").size(18)]
                 .spacing(4)
                 .align_y(Center),
-            text(if worktree {
-                "Create a linked checkout on a new local branch."
-            } else {
-                "Create a folder, initialize Git, and add it to Projects."
-            })
-            .size(13)
-            .color(p.muted()),
+            text("Create a linked checkout on a new local branch.")
+                .size(13)
+                .color(p.muted()),
         ]
         .spacing(8);
-        if let create::Kind::Worktree { source, .. } = &draft.kind {
-            form = form
-                .push(field(
-                    "Branch name",
-                    text_input("feature/my-change", &draft.branch)
-                        .id(CREATE_BRANCH_INPUT)
-                        .on_input_maybe(edit(create::Message::Branch))
-                        .into(),
-                ))
-                .push(field(
-                    "Base ref",
-                    text_input("HEAD", &draft.base)
-                        .on_input_maybe(edit(create::Message::Base))
-                        .into(),
-                ))
-                .push(
-                    text(format!("Base is resolved from {}", source.display()))
-                        .size(11)
-                        .color(p.muted()),
-                );
-        }
-        if worktree {
-            // Two buttons acting as a radio group: the chosen one is highlighted.
-            let choice = |label: &'static str, managed: bool| {
-                button(text(label).size(12))
-                    .padding([4, 9])
-                    .style(style::button(
-                        p,
-                        if draft.managed == managed {
-                            Button::Selected
-                        } else {
-                            Button::Secondary
-                        },
-                    ))
-                    .on_press_maybe(
-                        ready.then_some(Message::Creation(create::Message::Managed(managed))),
-                    )
-            };
-            form = form.push(field(
-                "Open with",
-                row![choice("Terminal", false), choice("Managed Agent", true)]
-                    .spacing(6)
+        form = form
+            .push(field(
+                "Branch name",
+                text_input("feature/my-change", &draft.branch)
+                    .id(CREATE_BRANCH_INPUT)
+                    .on_input_maybe(edit(create::Message::Branch))
                     .into(),
-            ));
-            form = form.push(
-                text(if draft.managed {
-                    "A managed worktree shows a prompt for Claude, Codex or Pi instead of a terminal."
-                } else {
-                    "A terminal attached to this worktree's tmux session."
-                })
-                .size(11)
-                .color(p.muted()),
+            ))
+            .push(field(
+                "Base ref",
+                text_input("HEAD", &draft.base)
+                    .on_input_maybe(edit(create::Message::Base))
+                    .into(),
+            ))
+            .push(
+                text(format!("Base is resolved from {}", draft.source.display()))
+                    .size(11)
+                    .color(p.muted()),
             );
-        }
+        // Two buttons acting as a radio group: the chosen one is highlighted.
+        let choice = |label: &'static str, managed: bool| {
+            button(text(label).size(12))
+                .padding([4, 9])
+                .style(style::button(
+                    p,
+                    if draft.managed == managed {
+                        Button::Selected
+                    } else {
+                        Button::Secondary
+                    },
+                ))
+                .on_press_maybe(
+                    ready.then_some(Message::Creation(create::Message::Managed(managed))),
+                )
+        };
+        form = form.push(field(
+            "Open with",
+            row![choice("Terminal", false), choice("Managed Agent", true)]
+                .spacing(6)
+                .into(),
+        ));
+        form = form.push(
+            text(if draft.managed {
+                "A managed worktree shows a prompt for Claude, Codex or Pi instead of a terminal."
+            } else {
+                "A terminal attached to this worktree's tmux session."
+            })
+            .size(11)
+            .color(p.muted()),
+        );
         let placeholder = draft.suggested_name();
         form = form.push(field(
             "Folder name",
             text_input(
                 if placeholder.is_empty() {
-                    "my-project"
+                    "my-worktree"
                 } else {
                     &placeholder
                 },
@@ -324,10 +263,8 @@ impl App {
                 button(
                     text(if draft.submitting {
                         "Creating…"
-                    } else if worktree {
-                        "Create Worktree"
                     } else {
-                        "Create Project"
+                        "Create Worktree"
                     })
                     .size(13)
                 )
