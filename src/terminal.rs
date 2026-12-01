@@ -102,7 +102,7 @@ impl Console {
         let input = path_paste_text(path);
         self.update(Event::BackendCall(
             self.widget.id,
-            BackendCommand::PasteSingleLine(input),
+            BackendCommand::Paste(input),
         ));
     }
 
