@@ -112,10 +112,51 @@ fn creating_a_project_initializes_git_without_overwriting_an_existing_folder() {
     assert_eq!(git::discover(&folder).unwrap(), checkout);
     assert_eq!(git::inventory(&checkout).unwrap().len(), 1);
     assert!(git::new_project(&folder).is_err());
-    let error =
-        git::add_worktree(&checkout, &folder, "first", &parent.join("first"), "HEAD").unwrap_err();
-    assert!(error.contains("make its first commit"));
-    assert!(!parent.join("first").exists());
+}
+
+/// `git worktree add --orphan` arrived in Git 2.42. Ask the Git the app would run.
+fn git_supports_orphan_worktrees() -> bool {
+    let git = crate::runner::find(crate::runner::Tool::Git).unwrap();
+    let output = Command::new(git)
+        .args(["worktree", "add", "-h"])
+        .output()
+        .unwrap();
+    // `-h` exits 129 and prints usage to stdout or stderr depending on the version.
+    [output.stdout, output.stderr]
+        .iter()
+        .any(|text| String::from_utf8_lossy(text).contains("--orphan"))
+}
+
+#[test]
+fn a_repository_with_no_commits_gets_worktrees_on_new_empty_branches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let parent = tmp.path().canonicalize().unwrap();
+    let folder = parent.join("New project");
+    let checkout = git::new_project(&folder).unwrap();
+    let destination = parent.join("first\nworktree");
+
+    // A base the user typed is never swapped for an empty branch.
+    let error = git::add_worktree(&checkout, &folder, "typo", &destination, "mian").unwrap_err();
+    assert!(
+        error.contains("Base ref mian must point to a commit"),
+        "{error}"
+    );
+    assert!(!destination.exists());
+
+    let result = git::add_worktree(&checkout, &folder, "first", &destination, "HEAD");
+    if git_supports_orphan_worktrees() {
+        assert_eq!(result.unwrap(), destination);
+        let trees = git::inventory(&checkout).unwrap();
+        assert_eq!(trees.len(), 2);
+        assert_eq!(trees[1].path, destination);
+        assert_eq!(trees[1].branch.as_deref(), Some("first"));
+        assert!(trees[1].unavailable_reason().is_none());
+    } else {
+        let error = result.unwrap_err();
+        assert!(error.contains("Git 2.42 or newer"), "{error}");
+        assert!(error.contains("make the first commit"), "{error}");
+        assert!(!destination.exists());
+    }
 }
 
 #[test]

@@ -153,28 +153,67 @@ pub fn add_worktree(
         source,
         &["check-ref-format", &format!("refs/heads/{branch}")],
     )?;
-    let revision = git(source, &["rev-parse", "--verify", "--end-of-options", &format!("{base}^{{commit}}")])
-        .map_err(|error| format!("Base ref {base} must point to a commit. For a new repository, make its first commit before adding a worktree. {error}"))?;
-    let revision = String::from_utf8_lossy(&revision);
-    let revision = revision.trim();
-    git_args_with(
+    let revision = git(
         source,
         &[
-            OsStr::new("-c"),
-            OsStr::new("core.hooksPath=/dev/null"),
-            OsStr::new("worktree"),
-            OsStr::new("add"),
-            OsStr::new("-b"),
-            OsStr::new(branch),
-            OsStr::new("--"),
-            destination.as_os_str(),
-            OsStr::new(revision),
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{base}^{{commit}}"),
         ],
-        CHECKOUT_TIMEOUT,
-    )?;
+    );
+    let worktree_add = [
+        OsStr::new("-c"),
+        OsStr::new("core.hooksPath=/dev/null"),
+        OsStr::new("worktree"),
+        OsStr::new("add"),
+    ];
+    match revision {
+        Ok(revision) => {
+            let revision = String::from_utf8_lossy(&revision);
+            let mut args = worktree_add.to_vec();
+            args.extend([
+                OsStr::new("-b"),
+                OsStr::new(branch),
+                OsStr::new("--"),
+                destination.as_os_str(),
+                OsStr::new(revision.trim()),
+            ]);
+            git_args_with(source, &args, CHECKOUT_TIMEOUT)?;
+        }
+        // A repository with no commits yet (fresh from `git init` or New Project)
+        // has nothing to branch from, so the worktree starts on a new empty branch
+        // instead. Only the default base does this: an explicit base that doesn't
+        // resolve is a typo and stays an error.
+        Err(_) if base == "HEAD" && has_unborn_head(source) => {
+            let mut args = worktree_add.to_vec();
+            args.extend([
+                OsStr::new("--orphan"),
+                OsStr::new("-b"),
+                OsStr::new(branch),
+                OsStr::new("--"),
+                destination.as_os_str(),
+            ]);
+            git_args_with(source, &args, CHECKOUT_TIMEOUT).map_err(|error| {
+                format!(
+                    "This repository has no commits yet, so the worktree must start on an empty branch, which needs Git 2.42 or newer (`brew upgrade git`). Or make the first commit and try again. {error}"
+                )
+            })?;
+        }
+        Err(error) => {
+            return Err(format!("Base ref {base} must point to a commit. {error}"));
+        }
+    }
     Ok(destination
         .canonicalize()
         .unwrap_or_else(|_| destination.to_path_buf()))
+}
+
+/// True when `checkout`'s HEAD names a branch that has no commit yet, as in a
+/// repository straight after `git init`. A detached or broken HEAD is not unborn.
+fn has_unborn_head(checkout: &Path) -> bool {
+    git(checkout, &["symbolic-ref", "--quiet", "HEAD"]).is_ok()
+        && git(checkout, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err()
 }
 
 fn git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
