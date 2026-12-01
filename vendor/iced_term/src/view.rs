@@ -444,6 +444,16 @@ impl<'a> TerminalView<'a> {
                         *modifiers,
                         last_content.terminal_mode,
                     );
+
+                    // Patch: an unbound named key types its text, as an
+                    // unbound character key does above. Upstream dropped it,
+                    // so Shift+Space (Shift still held after a capital) lost
+                    // the space: "PR where" arrived as "PRwhere".
+                    if binding_action == BindingAction::Ignore {
+                        if let Some(bytes) = unbound_key_text(text.as_deref()) {
+                            return Some(Command::Write(bytes));
+                        }
+                    }
                 },
                 _ => {},
             },
@@ -507,6 +517,14 @@ fn draw_cursor_stroke(
         },
         CursorShape::Block | CursorShape::Hidden => {},
     }
+}
+
+/// Patch: the bytes a named key with no binding types, if any. Only printable
+/// text counts: an unbound combination on Enter, Escape or Tab must not leak
+/// its raw control character to the shell.
+fn unbound_key_text(text: Option<&str>) -> Option<Vec<u8>> {
+    text.filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
+        .map(|t| t.as_bytes().to_vec())
 }
 
 // Patch: each cell is shaped as its own text run. Advanced shaping adds font
@@ -1285,6 +1303,32 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn shift_space_types_a_space() {
+        // Shift is often still down when the space bar is hit after a
+        // capital ("PR where"). No binding covers Shift+Space, so the key's
+        // own text must be what reaches the shell.
+        let bindings = BindingsLayout::default();
+        for mode in [TermMode::empty(), TermMode::ALT_SCREEN] {
+            assert_eq!(
+                bindings.get_action(
+                    InputKind::KeyCode(iced_core::keyboard::key::Named::Space),
+                    Modifiers::SHIFT,
+                    mode,
+                ),
+                BindingAction::Ignore,
+            );
+        }
+        assert_eq!(unbound_key_text(Some(" ")), Some(b" ".to_vec()));
+    }
+
+    #[test]
+    fn unbound_named_keys_never_type_control_characters() {
+        for text in [None, Some(""), Some("\r"), Some("\u{1b}"), Some("\t")] {
+            assert_eq!(unbound_key_text(text), None, "{text:?}");
+        }
+    }
 
     mod handle_left_button_pressed_tests {
         use super::*;
