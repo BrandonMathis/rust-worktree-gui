@@ -38,7 +38,7 @@ impl App {
             Message::SessionPollTick => self.poll_sessions(),
             Message::SessionsPolled(request, reports) => {
                 self.sessions_polled(request, reports);
-                Task::none()
+                self.warm_recent_terminals()
             }
             Message::SweepSessions => self.sweep_sessions(),
             Message::SessionsSwept(result) => {
@@ -117,7 +117,10 @@ impl App {
             }
             Message::Reconnect => self.connect(),
             Message::Prepared(id, result) => self.prepared(id, result),
-            Message::Switched(id, result) => self.switched(id, result),
+            Message::Warmed(id, path, result) => {
+                self.warmed(id, path, result);
+                Task::none()
+            }
             Message::Detach => {
                 self.detach();
                 Task::none()
@@ -351,7 +354,7 @@ impl App {
         }
         // The selected worktree changed kind: swap the pane it shows.
         self.leave_session();
-        self.keep_or_detach_terminal();
+        self.park_terminal();
         self.connect()
     }
 

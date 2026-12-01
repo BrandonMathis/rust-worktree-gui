@@ -56,12 +56,14 @@ use crate::{
     pull_request::PullRequest,
     settings,
     style::Corners,
+    terminal::Console,
     terminal_config::Preferences,
     theme::{self, Palette},
     tmux::SessionActivity,
     watch::Fingerprint,
 };
 use iced::{Subscription, Task};
+use iced_term::settings::BackendSettings;
 use managed::Managed;
 pub use managed::ManagedMessage;
 use projects::RefreshKind;
@@ -110,6 +112,13 @@ pub struct App {
     next_console_id: u64,
     pr_request_id: u64,
     console: ConsoleState,
+    /// Hidden terminals of recently viewed worktrees, still attached to their
+    /// tmux sessions, least recently viewed first (see `terminal_pane`).
+    warm: Vec<Box<Console>>,
+    /// The pane size the terminal was last laid out at, for warm terminals.
+    terminal_size: Option<iced::Size>,
+    /// Whether the launch-time warm-up has run (TRM-27).
+    warmed_at_launch: bool,
     terminal_preferences: Preferences,
     window_scale: f32,
     /// Rounding for panels in the window's bottom corners (macOS only).
@@ -229,9 +238,8 @@ pub enum Message {
     PullRequestOpened(Result<(), String>),
     Reconnect,
     Prepared(u64, Result<Connection, String>),
-    /// The running terminal's tmux client switched sessions (or failed to),
-    /// with a notice if the target's previous session had been closed.
-    Switched(u64, Result<Option<String>, String>),
+    /// A launch-time warm terminal for this worktree is ready to start.
+    Warmed(u64, PathBuf, Result<BackendSettings, String>),
     Detach,
     Terminal(iced_term::Event),
     WindowOpened(iced::window::Id),
@@ -371,6 +379,9 @@ impl App {
             next_console_id: 0,
             pr_request_id: 0,
             console: ConsoleState::default(),
+            warm: Vec::new(),
+            terminal_size: None,
+            warmed_at_launch: false,
             terminal_preferences: Preferences::default(),
             window_scale: 1.0,
             window_corners: Corners::NONE,
@@ -417,13 +428,13 @@ impl App {
         }
     }
 
-    /// Resets what belongs to the previous selection: the terminal detaches
-    /// (its tmux session keeps running) unless it can switch to the new
-    /// worktree, and an open rename draft is dropped.
+    /// Resets what belongs to the previous selection: the terminal moves to
+    /// the warm pool (still attached to its tmux session), and an open rename
+    /// draft is dropped.
     /// The header's PR badge needs no reset, because it is read from the
     /// selected worktree each time (`selected_pull_request`).
     fn on_selection_changed(&mut self) {
-        self.keep_or_detach_terminal();
+        self.park_terminal();
         self.worktree_name_draft = None;
     }
 
@@ -434,10 +445,13 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let terminal = match self.console.console() {
-            Some(console) => console.subscription().map(Message::Terminal),
-            None => Subscription::none(),
-        };
+        // Warm terminals keep reading their output too. Each subscription is
+        // identified by its terminal's id, so moving a terminal in or out of
+        // the pool doesn't restart it.
+        let terminal = Subscription::batch(
+            self.consoles()
+                .map(|console| console.subscription().map(Message::Terminal)),
+        );
         let settings = if self.settings.is_some() {
             iced::event::listen_with(settings_keys)
         } else if self.unavailable_list.is_some() {
