@@ -3,12 +3,11 @@
 
 use super::project_list::{GRIP_WIDTH, reorderable};
 use super::widgets::{MenuTarget, icon_button, settings_button, single_line, with_row_menu};
-use super::{App, Message, Project, ProjectId, Selection};
-use crate::create::ProjectChoice;
+use super::{App, Message, PickMode, Project, ProjectId, Selection};
 use crate::git::Worktree;
 use crate::style::{self, Button, Corners, Panel};
 use crate::theme::Palette;
-use crate::{icons, pull_request, row_menu};
+use crate::{icons, pull_request};
 use iced::widget::{
     Space, Svg, button, column, container, mouse_area, row, scrollable, text, tooltip,
 };
@@ -232,18 +231,18 @@ impl App {
     pub(super) fn sidebar(&self, corners: Corners) -> Element<'_, Message> {
         let p = self.palette();
         let refreshing = self.projects.iter().any(|p| p.refresh_id.is_some());
-        let project_menu = if self.can_start_creation() {
-            row_menu::add(
-                vec![ProjectChoice::New, ProjectChoice::Existing],
-                Message::ProjectChoice,
-                p,
-            )
-        } else {
-            icon_button(icons::add(14, p.muted()), "Add Project", None, p)
-        };
+        // Projects are always existing checkouts, so **+** opens the folder
+        // picker directly.
+        let can_add = self.can_start_creation();
+        let add_project = icon_button(
+            icons::add(14, if can_add { p.purple } else { p.muted() }),
+            "Add Project",
+            can_add.then_some(Message::Pick(PickMode::Add)),
+            p,
+        );
         let toolbar = row![
             single_line("Projects", 13),
-            project_menu,
+            add_project,
             icon_button(
                 icons::connecting(14, p.muted()),
                 if refreshing {

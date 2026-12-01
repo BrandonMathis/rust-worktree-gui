@@ -26,10 +26,8 @@ impl App {
                 self.picking = false;
                 self.finish_bookmark(mode, result)
             }
-            Message::ProjectChoice(choice) => self.project_choice(choice),
             Message::NewWorktree(id) => self.new_worktree(id),
             Message::Creation(message) => self.creation_message(message),
-            Message::ProjectCreated(result) => self.project_created(result),
             Message::WorktreeCreated(id, result) => self.worktree_created(id, result),
             Message::Refresh => self.refresh_all(),
             Message::WindowFocused => self.refresh_all_automatically(),

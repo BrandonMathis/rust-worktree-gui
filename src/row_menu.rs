@@ -16,7 +16,6 @@ struct RowMenu<T, Message> {
     options: Vec<T>,
     on_select: Box<dyn Fn(T) -> Message>,
     appearance: <Theme as menu::Catalog>::Class<'static>,
-    plus: bool,
     palette: Palette,
 }
 
@@ -38,30 +37,11 @@ where
     T: Clone + ToString + 'static,
     Message: 'static,
 {
-    trigger(key, options, on_select, false, palette)
-}
-
-pub fn add<T: Clone + ToString + 'static, Message: 'static>(
-    options: Vec<T>,
-    on_select: impl Fn(T) -> Message + 'static,
-    palette: Palette,
-) -> Element<'static, Message> {
-    trigger("projects-add".into(), options, on_select, true, palette)
-}
-
-fn trigger<T: Clone + ToString + 'static, Message: 'static>(
-    key: String,
-    options: Vec<T>,
-    on_select: impl Fn(T) -> Message + 'static,
-    plus: bool,
-    palette: Palette,
-) -> Element<'static, Message> {
     Element::new(RowMenu {
         key,
         options,
         on_select: Box::new(on_select),
         appearance: Box::new(style::action_menu(palette)),
-        plus,
         palette,
     })
 }
@@ -186,19 +166,14 @@ impl<T: Clone + ToString, Message> Widget<Message, Theme, Renderer> for RowMenu<
             )
         };
         let (x, y) = (bounds.center_x(), bounds.center_y());
-        if self.plus {
-            paint(x - 5.0, y - 0.75, 10.0, 1.5, p.purple);
-            paint(x - 0.75, y - 5.0, 1.5, 10.0, p.purple);
-        } else {
-            for offset in [-4.0, 0.0, 4.0] {
-                paint(
-                    x - 1.0,
-                    y + offset - 1.0,
-                    2.0,
-                    2.0,
-                    if highlight { p.foreground } else { p.muted() },
-                );
-            }
+        for offset in [-4.0, 0.0, 4.0] {
+            paint(
+                x - 1.0,
+                y + offset - 1.0,
+                2.0,
+                2.0,
+                if highlight { p.foreground } else { p.muted() },
+            );
         }
     }
 
@@ -215,7 +190,7 @@ impl<T: Clone + ToString, Message> Widget<Message, Theme, Renderer> for RowMenu<
             return None;
         }
         let bounds = layout.bounds() + translation;
-        let width = if self.plus { 194.0 } else { WIDTH };
+        let width = WIDTH;
         let position = Point::new((bounds.x + bounds.width - width).max(0.0), bounds.y);
         Some(
             menu::Menu::new(
