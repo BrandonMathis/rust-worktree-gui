@@ -2,6 +2,7 @@
 //! shown while it is hidden.
 
 use super::project_list::{GRIP_WIDTH, reorderable};
+use super::row_badge::with_badge;
 use super::widgets::{MenuTarget, icon_button, settings_button, single_line, with_row_menu};
 use super::{App, Message, Project, ProjectId, Selection};
 use crate::create::ProjectChoice;
@@ -357,19 +358,12 @@ impl App {
                 let session = project
                     .session_badge(&tree.path)
                     .filter(|_| agent.is_none());
-                let mut label = row![
+                let label = row![
                     project.worktree_icon(tree).view(13, p),
                     single_line(project.worktree_name(tree), 12),
                 ]
                 .spacing(5)
                 .align_y(Center);
-                // The session badge sits on the right, so the left keeps exactly one icon.
-                if let Some(badge) = session {
-                    label = label.push(badge.view(11, p));
-                }
-                if let Some(badge) = agent {
-                    label = label.push(badge.view(11, p));
-                }
                 let mut details = column![
                     text(project.worktree_name(tree)).size(12),
                     text(format!("{}  ·  {}", tree.label(), tree.path.display()))
@@ -413,12 +407,16 @@ impl App {
                 } else {
                     self.rename_editor(&target, tree.label(), true)
                 };
-                children = children.push(with_row_menu(
-                    base,
-                    target,
-                    MenuTarget::Worktree { managed },
-                    p,
-                ));
+                let row = with_row_menu(base, target, MenuTarget::Worktree { managed }, p);
+                // The badge sits in the ⋮ slot on the right, so the left keeps
+                // exactly one icon and the slot isn't blank space.
+                let badge = agent
+                    .map(|badge| badge.view(11, p))
+                    .or_else(|| session.map(|badge| badge.view(11, p)));
+                children = children.push(match badge {
+                    Some(badge) => with_badge(row, badge),
+                    None => row,
+                });
                 if let Some(editor) = editor {
                     children = children.push(editor);
                 }

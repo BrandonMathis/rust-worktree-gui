@@ -125,6 +125,8 @@ impl App {
                 self.detach();
                 Task::none()
             }
+            Message::CloseSession => self.request_session_close(),
+            Message::SessionClosed(result) => self.session_closed(result),
             Message::WindowOpened(id) => window_opened(id),
             Message::WindowScale(scale) => {
                 self.window_rescaled(scale);
@@ -231,6 +233,7 @@ impl App {
                         self.notice = Some(error);
                     }
                 }
+                Confirmation::CloseSession(console) => return self.close_session(console),
             }
         }
         self.focus_terminal()

@@ -9,15 +9,15 @@
 //! the worktrees from the last run are warm too (TRM-27).
 
 use super::view::placeholder;
-use super::{App, Message, Project, background};
+use super::{App, Confirmation, Message, Project, background};
 use crate::git::Worktree;
-use crate::icons;
 use crate::session_cleanup;
 use crate::style::{self, Button, Corners, Panel};
 use crate::terminal::Console;
 use crate::tmux;
+use crate::{confirmation, icons};
 use iced::widget::{button, column, container, keyed_column, row, text, tooltip};
-use iced::{Center, Element, Fill, Task};
+use iced::{Center, Element, Fill, Task, window};
 use iced_term::settings::BackendSettings;
 use std::path::{Path, PathBuf};
 
@@ -379,6 +379,79 @@ impl App {
         self.console = ConsoleState::Detached;
     }
 
+    /// Asks before closing the tmux session of the terminal on screen. The
+    /// confirmation carries the terminal's id, so an answer that arrives
+    /// after the user moved to another terminal closes nothing.
+    pub(super) fn request_session_close(&mut self) -> Task<Message> {
+        if self.pending_confirmation.is_some() || self.picking {
+            return Task::none();
+        }
+        let ConsoleState::Attached(console) = &self.console else {
+            return Task::none();
+        };
+        if !console.is_open() {
+            return Task::none();
+        }
+        let Some((project, tree)) = self.selected_worktree() else {
+            return Task::none();
+        };
+        let action = Confirmation::CloseSession(console.id());
+        // Built before `pending_confirmation` changes: `project` and `tree`
+        // borrow `self`, and Rust won't let `self` change while they're in use.
+        let detail = format!(
+            "This ends the shell for “{}” and everything running in it, such as an agent or a dev server. The worktree and its files are left unchanged.",
+            project.worktree_name(tree)
+        );
+        self.pending_confirmation = Some(action);
+        window::latest()
+            .then(move |id| match id {
+                Some(id) => {
+                    confirmation::show(id, "Close tmux Session?", detail.clone(), "Close Session")
+                }
+                None => Task::done(false),
+            })
+            .map(move |confirmed| Message::ConfirmationAnswered(action, confirmed))
+    }
+
+    /// The user confirmed closing the session of terminal `console_id`: the
+    /// terminal closes at once, its badge clears, and tmux ends the session
+    /// in the background (TRM-28).
+    pub(super) fn close_session(&mut self, console_id: u64) -> Task<Message> {
+        let worktree = match &self.console {
+            ConsoleState::Attached(console) if console.id() == console_id => {
+                console.worktree().to_owned()
+            }
+            _ => return Task::none(),
+        };
+        let Some(common_dir) = self
+            .projects
+            .iter()
+            .find(|project| project.worktree(&worktree).is_some())
+            .map(|project| project.checkout.common_dir.clone())
+        else {
+            return Task::none();
+        };
+        self.detach();
+        // Don't wait for the next poll to drop the badge.
+        for project in &mut self.projects {
+            project.sessions.remove(&worktree);
+        }
+        background(
+            move || tmux::close_session(tmux::app_server()?, &common_dir, &worktree),
+            Message::SessionClosed,
+        )
+    }
+
+    /// A session close finished. A poll that started before it may still
+    /// list the session, so its answer is dropped and a fresh poll runs.
+    pub(super) fn session_closed(&mut self, result: Result<(), String>) -> Task<Message> {
+        if let Err(error) = result {
+            self.notice = Some(error);
+        }
+        self.session_request = None;
+        self.poll_sessions()
+    }
+
     /// Every live terminal: the one on screen, then the warm ones.
     pub(super) fn consoles(&self) -> impl Iterator<Item = &Console> {
         self.console
@@ -505,7 +578,7 @@ impl App {
                         if open { "Attached" } else { "Detached" },
                         if open { p.green } else { p.muted() },
                         Some(if open {
-                            ("Detach", Message::Detach)
+                            ("Close", Message::CloseSession)
                         } else {
                             ("Reconnect", Message::Reconnect)
                         }),
