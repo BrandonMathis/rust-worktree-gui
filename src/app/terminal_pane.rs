@@ -6,7 +6,7 @@
 //! its tmux session, into a small pool of hidden terminals (TRM-16). Coming
 //! back shows it at once, with no new tmux client and no redraw. At launch the
 //! pool is filled with the sessions tmux says were attached most recently, so
-//! the worktrees from the last run are warm too (TRM-26).
+//! the worktrees from the last run are warm too (TRM-27).
 
 use super::view::placeholder;
 use super::{App, Message, Project, background};
@@ -274,7 +274,7 @@ impl App {
     /// Once per launch, after the first session poll that has every project's
     /// worktrees and once the terminal pane has a size: starts hidden
     /// terminals for the sessions tmux says were attached most recently, so
-    /// the worktrees used in the last run open at once (TRM-26). Only
+    /// the worktrees used in the last run open at once (TRM-27). Only
     /// sessions that are already running; it never creates one.
     pub(super) fn warm_recent_terminals(&mut self) -> Task<Message> {
         let loaded = self

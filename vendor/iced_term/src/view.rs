@@ -444,6 +444,16 @@ impl<'a> TerminalView<'a> {
                         *modifiers,
                         last_content.terminal_mode,
                     );
+
+                    // Patch: an unbound named key types its text, as an
+                    // unbound character key does above. Upstream dropped it,
+                    // so Shift+Space (Shift still held after a capital) lost
+                    // the space: "PR where" arrived as "PRwhere".
+                    if binding_action == BindingAction::Ignore {
+                        if let Some(bytes) = unbound_key_text(text.as_deref()) {
+                            return Some(Command::Write(bytes));
+                        }
+                    }
                 },
                 _ => {},
             },
@@ -460,9 +470,11 @@ impl<'a> TerminalView<'a> {
                 return Some(Command::Write(seq.as_bytes().to_vec()));
             },
             BindingAction::Paste => {
+                // Patch: upstream sent the clipboard as `Command::Write`, i.e.
+                // as typed keys, so programs never saw a bracketed paste. The
+                // backend encodes it for the terminal's current mode.
                 if let Some(data) = clipboard.read(ClipboardKind::Standard) {
-                    let input: Vec<u8> = data.bytes().collect();
-                    return Some(Command::Write(input));
+                    return Some(Command::Paste(data));
                 }
             },
             BindingAction::Copy => {
@@ -507,6 +519,14 @@ fn draw_cursor_stroke(
         },
         CursorShape::Block | CursorShape::Hidden => {},
     }
+}
+
+/// Patch: the bytes a named key with no binding types, if any. Only printable
+/// text counts: an unbound combination on Enter, Escape or Tab must not leak
+/// its raw control character to the shell.
+fn unbound_key_text(text: Option<&str>) -> Option<Vec<u8>> {
+    text.filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
+        .map(|t| t.as_bytes().to_vec())
 }
 
 // Patch: each cell is shaped as its own text run. Advanced shaping adds font
@@ -1206,6 +1226,58 @@ fn corner_inset(radius: f32, depth: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn command_v_pastes_the_clipboard_instead_of_typing_it() {
+        use super::*;
+        use crate::settings::{BackendSettings, Settings};
+
+        struct Clipboard;
+        impl iced_graphics::core::Clipboard for Clipboard {
+            fn read(&self, _kind: ClipboardKind) -> Option<String> {
+                Some("one\ntwo".to_owned())
+            }
+            fn write(&mut self, _kind: ClipboardKind, _contents: String) {}
+        }
+
+        let settings = Settings {
+            backend: BackendSettings {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), "exec cat".into()],
+                ..BackendSettings::default()
+            },
+            ..Settings::default()
+        };
+        let term = Terminal::new(0, settings).unwrap();
+        let view = TerminalView {
+            term: &term,
+            dynamic_padding_scale: None,
+            backing_scale: 1.0,
+            corner_radius: Radius::default(),
+        };
+        let mut state = TerminalViewState::new();
+        state.keyboard_modifiers = Modifiers::COMMAND;
+        let command_v = iced::keyboard::Event::KeyPressed {
+            key: Key::Character("v".into()),
+            modified_key: Key::Character("v".into()),
+            physical_key: iced_core::keyboard::key::Physical::Code(
+                iced_core::keyboard::key::Code::KeyV,
+            ),
+            location: iced_core::keyboard::Location::Standard,
+            modifiers: Modifiers::COMMAND,
+            text: None,
+            repeat: false,
+        };
+
+        // A `Command::Write` would reach the program as typed keys; a paste
+        // lets the backend bracket it for programs that ask.
+        let command =
+            view.handle_keyboard_event(&mut state, &mut Clipboard, &command_v);
+        assert!(
+            matches!(&command, Some(Command::Paste(text)) if text == "one\ntwo"),
+            "{command:?}"
+        );
+    }
+
+    #[test]
     fn centers_retina_grid_without_rounding_to_logical_pixels() {
         assert_eq!(super::center_grid(792.0, 7.5, 2.0), (787.5, 2.0));
         assert_eq!(super::center_grid(50.5, 16.5, 2.0), (49.5, 0.5));
@@ -1285,6 +1357,32 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn shift_space_types_a_space() {
+        // Shift is often still down when the space bar is hit after a
+        // capital ("PR where"). No binding covers Shift+Space, so the key's
+        // own text must be what reaches the shell.
+        let bindings = BindingsLayout::default();
+        for mode in [TermMode::empty(), TermMode::ALT_SCREEN] {
+            assert_eq!(
+                bindings.get_action(
+                    InputKind::KeyCode(iced_core::keyboard::key::Named::Space),
+                    Modifiers::SHIFT,
+                    mode,
+                ),
+                BindingAction::Ignore,
+            );
+        }
+        assert_eq!(unbound_key_text(Some(" ")), Some(b" ".to_vec()));
+    }
+
+    #[test]
+    fn unbound_named_keys_never_type_control_characters() {
+        for text in [None, Some(""), Some("\r"), Some("\u{1b}"), Some("\t")] {
+            assert_eq!(unbound_key_text(text), None, "{text:?}");
+        }
+    }
 
     mod handle_left_button_pressed_tests {
         use super::*;

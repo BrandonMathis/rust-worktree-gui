@@ -30,8 +30,9 @@ const URL_REGEX: &str = r#"(ipfs:|ipns:|magnet:|mailto:|gemini://|gopher://|http
 #[derive(Debug, Clone)]
 pub enum Command {
     Write(Vec<u8>),
-    /// Paste printable, single-line text supplied by the host (e.g. a dropped path).
-    PasteSingleLine(String),
+    /// Patch: paste text (the clipboard, or a dropped path from the host) the way
+    /// a terminal does, not as typed keys. See `paste_bytes`.
+    Paste(String),
     WheelScroll(i32, Modifiers, Point),
     Resize(Option<Size<f32>>, Option<Size<f32>>),
     SelectStart(SelectionType, (f32, f32)),
@@ -219,15 +220,12 @@ impl Backend {
                 self.write(input);
                 term.scroll_display(Scroll::Bottom);
             },
-            Command::PasteSingleLine(text) => {
-                // Let the foreground program handle the whole text as a paste,
-                // rather than as individual keystrokes, when it requests this mode.
-                let input = if term.mode().contains(TermMode::BRACKETED_PASTE) {
-                    format!("\x1b[200~{text}\x1b[201~").into_bytes()
-                } else {
-                    text.into_bytes()
-                };
-                self.write(input);
+            Command::Paste(text) => {
+                // The mode is read here, under the lock, rather than from the
+                // view's last snapshot: tmux turns bracketed paste on and off
+                // as the focused pane's program asks, so it must be current.
+                let bracketed = term.mode().contains(TermMode::BRACKETED_PASTE);
+                self.write(paste_bytes(&text, bracketed));
                 term.scroll_display(Scroll::Bottom);
             },
             Command::WheelScroll(lines, modifiers, point) => {
@@ -702,6 +700,25 @@ fn scroll_route(mode: TermMode, modifiers: Modifiers) -> ScrollRoute {
     }
 }
 
+/// Patch: the bytes a paste of `text` writes to the PTY, following Alacritty.
+/// Upstream wrote the clipboard as-is, so a program that asked for bracketed
+/// paste (mode 2004: shells, editors, TUI agents) saw a long paste as typed
+/// keys and handled it one character at a time.
+///
+/// - `bracketed`: wrap the text in `ESC [200~` … `ESC [201~` so the program
+///   receives it as one paste. ESC and Ctrl+C are dropped from the text, so
+///   pasted content can't end the paste early and run as keystrokes.
+/// - Otherwise the program can't tell a paste from typing, so line breaks
+///   become `\r`, which is what Return sends.
+fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    if bracketed {
+        let text = text.replace(['\x1b', '\x03'], "");
+        [b"\x1b[200~", text.as_bytes(), b"\x1b[201~"].concat()
+    } else {
+        text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+    }
+}
+
 pub struct RenderableContent {
     pub grid: Grid<Cell>,
     pub hovered_hyperlink: Option<RangeInclusive<Point>>,
@@ -838,6 +855,41 @@ mod tests {
         backend.sync();
         assert_eq!(backend.renderable_content().grid.display_offset(), 0);
         wait_for_screen(&mut backend, "typed");
+    }
+
+    #[test]
+    fn pastes_arrive_bracketed_when_the_program_asks_for_bracketed_paste() {
+        // `cat -v` shows ESC as `^[`, so the brackets are visible on screen.
+        let mut backend = running(
+            "printf '\\033[?2004h'; stty -echo; echo ready; exec cat -v",
+        );
+        wait_for_screen(&mut backend, "ready");
+        backend.handle(Command::Paste("one\ntwo".to_owned()));
+        // `cat` reads whole lines, so press Return to flush the last one.
+        backend.handle(Command::Write(b"\r".to_vec()));
+        wait_for_screen(&mut backend, "^[[200~one");
+        wait_for_screen(&mut backend, "two^[[201~");
+    }
+
+    #[test]
+    fn bracketed_pastes_keep_line_breaks_inside_one_paste() {
+        assert_eq!(
+            paste_bytes("one\ntwo\r\n", true),
+            b"\x1b[200~one\ntwo\r\n\x1b[201~"
+        );
+    }
+
+    #[test]
+    fn pasted_text_cannot_end_a_bracketed_paste_early() {
+        assert_eq!(
+            paste_bytes("a\x1b[201~rm -rf ~\x03\n", true),
+            b"\x1b[200~a[201~rm -rf ~\n\x1b[201~"
+        );
+    }
+
+    #[test]
+    fn unbracketed_pastes_send_line_breaks_as_return() {
+        assert_eq!(paste_bytes("one\ntwo\r\nthree", false), b"one\rtwo\rthree");
     }
 
     /// The URL a ⌘-click at `column` of a one-line terminal showing `line`
