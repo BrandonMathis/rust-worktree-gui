@@ -12,7 +12,7 @@ const SOCKET: &str = "worktree-browser";
 /// Limit for each short tmux query (`has-session`, `rename-session`, `display-message`).
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Which session a terminal connection or switch landed on, so the app can tell
+/// Which session a terminal connection landed on, so the app can tell
 /// the user when an earlier session for this worktree was closed (TRM-25).
 #[derive(Clone, Debug)]
 pub struct Opened {
@@ -39,71 +39,6 @@ pub fn prepare(common_dir: &Path, worktree: &Path) -> Result<(BackendSettings, O
     Ok((backend, names.opened(resumed)))
 }
 
-/// Switches the tmux client with process id `client_pid` (the one running
-/// in the app's terminal) to `worktree`'s session, so the running terminal
-/// is reused instead of starting a new client. A missing session is created
-/// first, detached, in the worktree directory. Blocking: run it off the UI
-/// thread. On any error the caller falls back to `prepare`.
-pub fn switch_client(
-    client_pid: u32,
-    common_dir: &Path,
-    worktree: &Path,
-) -> Result<Opened, String> {
-    let executable = find_tmux()?;
-    switch_client_with(
-        || tmux_command(&executable),
-        client_pid,
-        common_dir,
-        worktree,
-    )
-}
-
-fn switch_client_with(
-    tmux: impl Fn() -> Command,
-    client_pid: u32,
-    common_dir: &Path,
-    worktree: &Path,
-) -> Result<Opened, String> {
-    let worktree = canonical_worktree(worktree)?;
-    let names = SessionNames::new(common_dir, &worktree);
-    let name = names.migrate(&tmux).to_owned();
-    let resumed = has_session(tmux(), &name);
-    if !resumed {
-        // Like the terminal in `prepare`, the first pane inherits this
-        // command's working directory: no tmux format expansion of `-c`,
-        // and non-UTF-8 paths survive.
-        let mut create = tmux();
-        create
-            .current_dir(&worktree)
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .args(["new-session", "-d", "-s", &name]);
-        run(&mut create, "create the tmux session")?;
-    }
-    let client = client_name(tmux(), client_pid)
-        .ok_or("The terminal's tmux client is not attached to the server.")?;
-    run(
-        tmux().args(["switch-client", "-c", &client, "-t", &format!("={name}")]),
-        "switch the tmux client",
-    )?;
-    Ok(names.opened(resumed))
-}
-
-/// The name tmux uses for the client process `pid` (usually its tty).
-fn client_name(mut tmux: Command, pid: u32) -> Option<String> {
-    tmux.args(["list-clients", "-F", "#{client_pid}\t#{client_name}"]);
-    let out = runner::run(&mut tmux, TIMEOUT).ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .find_map(|line| {
-            let (client_pid, name) = line.split_once('\t')?;
-            (client_pid.parse() == Ok(pid)).then(|| name.to_owned())
-        })
-}
-
 fn canonical_worktree(worktree: &Path) -> Result<PathBuf, String> {
     let canonical = worktree.canonicalize().map_err(|error| {
         format!(
@@ -118,17 +53,6 @@ fn canonical_worktree(worktree: &Path) -> Result<PathBuf, String> {
         ));
     }
     Ok(canonical)
-}
-
-fn run(command: &mut Command, action: &str) -> Result<(), String> {
-    let out = runner::run(command, TIMEOUT)
-        .map_err(|error| format!("Could not {action}: tmux {error}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        Err(format!("Could not {action}: {}", stderr.trim()))
-    }
 }
 
 pub fn pane_directory(common_dir: &Path, worktree: &Path) -> Option<PathBuf> {
@@ -170,13 +94,17 @@ pub struct SessionActivity {
     /// A window rang the bell and nobody has looked at it since. tmux clears
     /// the flag when a client views that window.
     pub bell: bool,
+    /// When a client last attached to the session, in seconds since the Unix
+    /// epoch, or 0 if none ever did. Picks the terminals to warm at launch.
+    pub last_attached: u64,
 }
 
 /// One `list-windows -a` line per window: its session, when the window last
-/// had output, and whether it rang the bell unseen. (`session_activity` only
-/// moves on client input, so output is read per window.) Tabs can't occur in
-/// `wt-` names.
-const LIST_FORMAT: &str = "#{session_name}\t#{window_activity}\t#{window_bell_flag}";
+/// had output, whether it rang the bell unseen, and when a client last attached
+/// to its session. (`session_activity` only moves on client input, so output
+/// is read per window.) Tabs can't occur in `wt-` names.
+const LIST_FORMAT: &str =
+    "#{session_name}\t#{window_activity}\t#{window_bell_flag}\t#{session_last_attached}";
 
 /// Reads every session on the app's socket in one `tmux list-windows -a` call
 /// and matches them to `worktrees` (`(key, common_dir, worktree)`) by the
@@ -212,9 +140,12 @@ fn parse_sessions(stdout: &[u8]) -> BTreeMap<String, SessionActivity> {
         ) else {
             continue;
         };
+        // Empty for a session no client has attached to yet.
+        let last_attached = fields.next().and_then(|t| t.parse().ok()).unwrap_or(0);
         let session = sessions.entry(name.to_owned()).or_insert(SessionActivity {
             last_activity,
             bell: false,
+            last_attached,
         });
         session.last_activity = session.last_activity.max(last_activity);
         session.bell |= bell == "1";
@@ -567,20 +498,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn parses_window_output_and_bells_into_one_entry_per_session() {
+    fn parses_window_output_bells_and_last_attach_into_one_entry_per_session() {
         let parsed = parse_sessions(
-            b"wt-0123456789\t1700000000\t0\n\
-              wt-abcdefabcd\t1700000100\t0\n\
-              wt-abcdefabcd\t1700000050\t1\n\
+            b"wt-0123456789\t1700000000\t0\t\n\
+              wt-abcdefabcd\t1700000100\t0\t1690000000\n\
+              wt-abcdefabcd\t1700000050\t1\t1690000000\n\
               not a session line\n\
-              wt-bad\tnot-a-time\t0\n",
+              wt-bad\tnot-a-time\t0\t\n",
         );
         assert_eq!(parsed.len(), 2);
+        // Never attached: tmux prints an empty time.
         assert_eq!(
             parsed["wt-0123456789"],
             SessionActivity {
                 last_activity: 1_700_000_000,
-                bell: false
+                bell: false,
+                last_attached: 0,
             }
         );
         // The latest window wins for activity; any window's bell counts.
@@ -588,7 +521,8 @@ pub(crate) mod tests {
             parsed["wt-abcdefabcd"],
             SessionActivity {
                 last_activity: 1_700_000_100,
-                bell: true
+                bell: true,
+                last_attached: 1_690_000_000,
             }
         );
     }
@@ -643,39 +577,42 @@ pub(crate) mod tests {
         assert!(found[0].1.bell);
         assert!(!found[1].1.bell);
         assert!(found[1].1.last_activity > 0);
+        assert_eq!(found[1].1.last_attached, 0, "no client ever attached");
 
         // A server that isn't running is quiet: no sessions, no error.
         drop(server);
         assert!(list_sessions(Command::new("/nonexistent/tmux")).is_empty());
     }
 
+    /// Why warm terminals report bells themselves (TRM-14): tmux doesn't flag
+    /// a bell in the window an attached client shows, but passes it on to
+    /// that client, which here is a hidden terminal nobody is looking at.
     #[test]
-    fn switches_the_running_client_to_another_worktree_session_without_a_new_client() {
+    fn a_hidden_terminal_hears_its_sessions_bell_that_tmux_does_not_flag() {
         use crate::{terminal::Console, terminal_config::Preferences};
+        use iced::futures::{StreamExt, executor::block_on, stream};
+        use std::time::{Duration, Instant};
         let Some(server) = PrivateServer::start() else {
             return;
         };
         let tmp = tempfile::tempdir().unwrap();
-        let (first, second) = (
-            tmp.path().join("first tree"),
-            tmp.path().join("second tree"),
+        let dir = tmp.path().join("ringing tree");
+        std::fs::create_dir(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let name = SessionNames::new(Path::new("/repo/.git"), &dir)
+            .short()
+            .to_owned();
+        // Rings once told to, so the client is attached first.
+        server.new_session(
+            &name,
+            &["/bin/sh", "-c", "read x; printf '\\a'; exec sleep 60"],
         );
-        for dir in [&first, &second] {
-            std::fs::create_dir(dir).unwrap();
-        }
-        let common_dir = PathBuf::from("/repo/.git");
-        let name = |dir: &Path| {
-            SessionNames::new(&common_dir, &dir.canonicalize().unwrap())
-                .short()
-                .to_owned()
-        };
 
-        // The app's terminal: a tmux client attached to the first worktree's
-        // session, in a real PTY, but on the private server.
+        // The app's terminal, attached as `prepare` would, but on the private server.
         let mut backend = settings(
             server.program.to_str().unwrap().to_owned(),
-            &name(&first),
-            first.canonicalize().unwrap(),
+            &name,
+            dir.clone(),
         );
         let socket = server.socket.to_str().unwrap().to_owned();
         backend.args = ["-S", &socket, "-f", "/dev/null", "-u"]
@@ -683,53 +620,54 @@ pub(crate) mod tests {
             .map(str::to_owned)
             .chain(backend.args.into_iter().skip(2)) // Drop `-L worktree-browser`.
             .collect();
-        backend.env.insert("SHELL".into(), "/bin/sh".into());
-        let console = Console::open(1, first.clone(), backend, &Preferences::default(), 1.0)
+        let mut console = Console::open(1, dir, backend, &Preferences::default(), 1.0)
             .expect("the terminal starts");
-        let clients = || {
-            let out = server
-                .command()
-                .args(["list-clients", "-F", "#{client_pid} #{session_name}"])
-                .output()
-                .unwrap();
-            String::from_utf8_lossy(&out.stdout).trim().to_owned()
-        };
-        let wait_for = |expected: &str| {
-            for _ in 0..100 {
-                if clients() == expected {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            assert_eq!(clients(), expected);
-        };
-        let pid = console.client_pid();
-        wait_for(&format!("{pid} {}", name(&first)));
-
-        switch_client_with(|| server.command(), pid, &common_dir, &second).unwrap();
-        wait_for(&format!("{pid} {}", name(&second)));
-        assert!(has_session(server.command(), &name(&first)), "kept running");
-        let out = server
-            .command()
-            .args(["display-message", "-p", "-t"])
-            .arg(format!("={}:", name(&second)))
-            .arg("#{pane_current_path}")
-            .output()
+        // Read the terminal's events as its iced subscription would, on a
+        // thread, so the test can give up instead of hanging.
+        let recipe = iced::advanced::subscription::into_recipes(console.subscription())
+            .pop()
             .unwrap();
-        assert_eq!(
-            Path::new(String::from_utf8_lossy(&out.stdout).trim()),
-            second.canonicalize().unwrap(),
-            "the new session starts in its worktree"
-        );
-
-        // Switching back reuses the existing session.
-        switch_client_with(|| server.command(), pid, &common_dir, &first).unwrap();
-        wait_for(&format!("{pid} {}", name(&first)));
-
-        // A client that isn't attached fails, so the app falls back to a
-        // fresh connection.
-        assert!(switch_client_with(|| server.command(), u32::MAX, &common_dir, &second).is_err());
-        drop(console);
+        let mut events = recipe.stream(stream::empty().boxed());
+        let (sender, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            block_on(async {
+                while let Some(event) = events.next().await {
+                    if sender.send(event).is_err() {
+                        break;
+                    }
+                }
+            });
+        });
+        // Feeds the terminal what arrives within 50 ms; false past the deadline.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let pump = |console: &mut Console| {
+            while let Ok(event) = received.recv_timeout(Duration::from_millis(50)) {
+                console.update(event);
+            }
+            Instant::now() < deadline
+        };
+        let attached = || {
+            server
+                .command()
+                .args(["list-clients", "-t", &format!("={name}")])
+                .output()
+                .is_ok_and(|out| !out.stdout.is_empty())
+        };
+        while !attached() {
+            assert!(pump(&mut console), "the terminal attaches");
+        }
+        assert!(succeeded(server.command().args([
+            "send-keys",
+            "-t",
+            &format!("={name}:"),
+            "Enter"
+        ])));
+        while !console.take_bell() {
+            assert!(pump(&mut console), "the bell reaches the terminal");
+        }
+        let sessions = list_sessions(server.command());
+        assert!(!sessions[&name].bell, "tmux left it unflagged");
+        assert!(sessions[&name].last_attached > 0);
     }
 
     #[test]

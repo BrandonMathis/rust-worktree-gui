@@ -6,6 +6,11 @@
 //! `list-windows -a` call every few seconds. It only reads: it never kills a
 //! session or changes an option. "Unseen" is tracked here, not in tmux, so the
 //! user's tmux config (`monitor-activity` and so on) doesn't matter.
+//!
+//! tmux doesn't flag a bell in the window a client is showing, and warm
+//! terminals (see `terminal_pane`) keep clients attached to hidden sessions.
+//! tmux passes those bells on to the client instead, so a warm terminal that
+//! hears one marks its session here until the user looks.
 
 use super::{App, ConsoleState, Message, Project, ProjectId, background};
 use crate::icons;
@@ -27,6 +32,8 @@ pub(super) struct Session {
     /// Output up to this time (seconds since the Unix epoch, like tmux's
     /// `window_activity`) counts as seen.
     seen_until: u64,
+    /// A warm terminal heard this session's bell since the user last looked.
+    rang: bool,
 }
 
 /// The badge on the right of a sidebar worktree row.
@@ -42,7 +49,7 @@ pub(super) enum SessionBadge {
 
 impl Session {
     fn badge(&self) -> SessionBadge {
-        if self.activity.bell {
+        if self.activity.bell || self.rang {
             SessionBadge::Bell
         } else if self.activity.last_activity > self.seen_until {
             SessionBadge::Activity
@@ -73,6 +80,13 @@ impl SessionBadge {
 impl Project {
     pub(super) fn session_badge(&self, path: &Path) -> Option<SessionBadge> {
         self.sessions.get(path).map(Session::badge)
+    }
+
+    /// When a client last attached to the worktree's running session, if tmux
+    /// reported one.
+    pub(super) fn last_attached(&self, path: &Path) -> Option<u64> {
+        let attached = self.sessions.get(path)?.activity.last_attached;
+        (attached > 0).then_some(attached)
     }
 }
 
@@ -133,16 +147,17 @@ impl App {
             };
             // The first report is a baseline: output from before the app saw
             // the session isn't news. The session the user is watching is seen.
-            let mut seen_until = project
-                .sessions
-                .get(&path)
-                .map_or(activity.last_activity, |session| session.seen_until);
+            let previous = project.sessions.get(&path);
+            let mut seen_until =
+                previous.map_or(activity.last_activity, |session| session.seen_until);
+            let rang = previous.is_some_and(|session| session.rang);
             if viewing.as_ref() == Some(&(id, path.clone())) {
                 seen_until = seen_until.max(activity.last_activity);
             }
             let session = Session {
                 activity,
                 seen_until,
+                rang,
             };
             sessions.entry(id).or_default().insert(path, session);
         }
@@ -171,6 +186,17 @@ impl App {
             .max(now);
         // tmux clears the flag once the window is viewed; don't wait a poll.
         session.activity.bell = false;
+        session.rang = false;
+    }
+
+    /// A warm terminal heard the bell in `path`'s session: badge it until the
+    /// user looks.
+    pub(super) fn ring_bell(&mut self, path: &Path) {
+        for project in &mut self.projects {
+            if let Some(session) = project.sessions.get_mut(path) {
+                session.rang = true;
+            }
+        }
     }
 
     /// Marks the session the terminal is showing as seen, before the view

@@ -355,6 +355,7 @@ impl App {
         // Before the project goes: its worktrees decide which agents to stop.
         self.stop_project_agents(id);
         self.projects.retain(|p| p.id != id);
+        self.prune_warm_terminals();
         if self.unavailable_list == Some(id) {
             self.unavailable_list = None;
         }
@@ -457,6 +458,7 @@ impl App {
             RefreshKind::Automatic => Lookup::New,
         };
         self.reconcile_selection(id);
+        self.prune_warm_terminals();
         let lookup = self.lookup_pull_requests(id, scope);
         if let Some(path) = created {
             if self

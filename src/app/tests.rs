@@ -1,3 +1,4 @@
+use super::terminal_pane::WARM_TERMINALS;
 use super::*;
 use crate::git_fixtures::{fixture, run_git};
 
@@ -1038,6 +1039,7 @@ fn session_badges_show_live_output_and_bells_and_clear_when_selected() {
             SessionActivity {
                 last_activity,
                 bell,
+                last_attached: 0,
             },
         )]
     };
@@ -1082,91 +1084,275 @@ fn session_badges_show_live_output_and_bells_and_clear_when_selected() {
     assert!(app.notice.is_none());
 }
 
-/// Attaches a real terminal (running a shell that just waits, not tmux) to
-/// the selected worktree, as a finished connection would.
-fn attach_terminal(app: &mut App, worktree: &Path) {
-    let ConsoleState::Connecting(id) = app.console else {
-        panic!("expected a connection in progress");
-    };
-    let shell = iced_term::settings::BackendSettings {
+/// A shell that just waits, standing in for a tmux client. It starts in
+/// `worktree` when that folder exists (test inventories add made-up ones).
+fn waiting_shell(worktree: &Path) -> iced_term::settings::BackendSettings {
+    iced_term::settings::BackendSettings {
         program: "/bin/sh".into(),
         args: vec!["-c".into(), "sleep 30".into()],
-        working_directory: Some(worktree.to_path_buf()),
+        working_directory: worktree.is_dir().then(|| worktree.to_path_buf()),
         env: Default::default(),
-    };
-    let _ = app.update(Message::Prepared(id, Ok(shell.into())));
-    assert!(matches!(app.console, ConsoleState::Attached(_)));
-}
-
-fn switch_id(app: &App) -> u64 {
-    match app.console {
-        ConsoleState::Switching { id, .. } => id,
-        _ => panic!("expected a switch in progress"),
     }
 }
 
-#[test]
-fn switching_worktrees_reuses_the_running_terminal_client() {
-    let (_tmp, mut app, id, root, linked) = app_with_linked_checkout();
-    let _ = app.update(Message::SelectWorktree(id, root.clone()));
-    answer_pr_lookups(&mut app, id, 1);
-    attach_terminal(&mut app, &root);
-    let terminal = app.console.console().unwrap().id();
-
-    // Another worktree: the same terminal's client switches sessions.
-    let task = app.update(Message::SelectWorktree(id, linked.clone()));
-    assert_eq!(task.units(), 2, "tmux switch-client and PR lookup");
-    let switch = switch_id(&app);
-    assert_eq!(app.console.console().unwrap().id(), terminal);
-    assert_eq!(app.update(Message::Reconnect).units(), 0, "one at a time");
-    let _ = app.update(Message::Switched(switch - 1, Ok(None)));
-    assert_eq!(switch_id(&app), switch, "a stale result is ignored");
-    let _ = app.update(Message::Switched(switch, Ok(None)));
-    let ConsoleState::Attached(console) = &app.console else {
-        panic!("expected the terminal to stay attached");
+/// Attaches a real terminal (running a shell that just waits, not tmux) to
+/// the selected worktree, as a finished connection would. Returns its id.
+fn attach_terminal(app: &mut App, worktree: &Path) -> u64 {
+    let ConsoleState::Connecting(id) = app.console else {
+        panic!("expected a connection in progress");
     };
-    assert_eq!(
-        (console.id(), console.worktree()),
-        (terminal, linked.as_path())
-    );
+    let _ = app.update(Message::Prepared(id, Ok(waiting_shell(worktree).into())));
+    assert!(matches!(app.console, ConsoleState::Attached(_)));
+    id
+}
 
-    // The user moves on while a switch runs: the next switch follows.
-    let _ = app.update(Message::SelectWorktree(id, root.clone()));
-    let to_root = switch_id(&app);
-    let _ = app.update(Message::SelectWorktree(id, linked.clone()));
-    assert_eq!(switch_id(&app), to_root, "no second switch-client at once");
-    assert_eq!(app.update(Message::Switched(to_root, Ok(None))).units(), 1);
-    let to_linked = switch_id(&app);
-    assert_ne!(to_linked, to_root);
+/// The ids of the warm terminals, least recently viewed first.
+fn warm_ids(app: &App) -> Vec<u64> {
+    app.warm.iter().map(|console| console.id()).collect()
+}
 
-    // A failed switch falls back to a fresh connection.
-    let task = app.update(Message::Switched(to_linked, Err("no client".into())));
-    assert_eq!(task.units(), 1, "tmux prepare");
-    assert!(matches!(app.console, ConsoleState::Connecting(_)));
-    assert!(app.console.console().is_none(), "the old terminal is gone");
+fn shown_id(app: &App) -> Option<u64> {
+    app.console.console().map(Console::id)
+}
 
-    // Detach, and the project overview, still detach.
-    attach_terminal(&mut app, &linked);
-    let _ = app.update(Message::SelectWorktree(id, root.clone()));
-    let _ = app.update(Message::Detach);
-    assert!(matches!(app.console, ConsoleState::Detached));
-    let _ = app.update(Message::Reconnect);
-    attach_terminal(&mut app, &root);
-    app.select(id, None);
-    assert!(matches!(app.console, ConsoleState::Detached));
+/// Lays the terminal on screen out at a pane size, as the view does.
+fn lay_out_terminal(app: &mut App, size: iced::Size) {
+    let id = shown_id(app).unwrap();
+    let resize = iced_term::BackendCommand::Resize(Some(size), None);
+    let _ = app.update(Message::Terminal(iced_term::Event::BackendCall(id, resize)));
 }
 
 #[test]
-fn selecting_an_unavailable_worktree_detaches_instead_of_switching() {
+fn leaving_a_worktree_keeps_its_terminal_warm_and_returning_shows_it_at_once() {
+    let (_tmp, mut app, id, root, linked) = app_with_linked_checkout();
+    let _ = app.update(Message::SelectWorktree(id, root.clone()));
+    answer_pr_lookups(&mut app, id, 1);
+    let root_terminal = attach_terminal(&mut app, &root);
+
+    // Another worktree connects as usual; root's terminal stays attached, hidden.
+    let task = app.update(Message::SelectWorktree(id, linked.clone()));
+    assert_eq!(task.units(), 2, "tmux prepare and PR lookup");
+    assert!(matches!(app.console, ConsoleState::Connecting(_)));
+    assert_eq!(warm_ids(&app), [root_terminal]);
+    let linked_terminal = attach_terminal(&mut app, &linked);
+
+    // Back: the same terminal is on screen at once. No tmux work starts.
+    let task = app.update(Message::SelectWorktree(id, root.clone()));
+    // (The main checkout's branch has no PR to look up.)
+    assert_eq!(task.units(), 1, "just focus");
+    assert_eq!(shown_id(&app), Some(root_terminal));
+    assert_eq!(warm_ids(&app), [linked_terminal]);
+    assert_eq!(app.update(Message::Reconnect).units(), 1, "just focus");
+    assert_eq!(shown_id(&app), Some(root_terminal));
+
+    // The project overview keeps it warm too.
+    app.select(id, None);
+    assert!(matches!(app.console, ConsoleState::Detached));
+    assert_eq!(warm_ids(&app), [linked_terminal, root_terminal]);
+
+    // Detach closes only the terminal on screen; Connect then starts anew.
+    let _ = app.update(Message::SelectWorktree(id, linked.clone()));
+    assert_eq!(shown_id(&app), Some(linked_terminal));
+    let _ = app.update(Message::Detach);
+    assert!(matches!(app.console, ConsoleState::Detached));
+    assert_eq!(warm_ids(&app), [root_terminal]);
+    assert_eq!(app.update(Message::Reconnect).units(), 1, "tmux prepare");
+    assert!(matches!(app.console, ConsoleState::Connecting(_)));
+}
+
+#[test]
+fn the_least_recently_viewed_warm_terminal_closes_first() {
+    let (_tmp, mut app, id, root, _linked) = app_with_linked_checkout();
+    let extra = add_worktrees(&mut app, &root, WARM_TERMINALS + 1, true);
+    let mut visited = Vec::new();
+    for path in std::iter::once(&root).chain(&extra) {
+        let _ = app.update(Message::SelectWorktree(id, path.clone()));
+        visited.push(attach_terminal(&mut app, path));
+    }
+    // One on screen and WARM_TERMINALS hidden: root's, the oldest, is gone.
+    assert_eq!(shown_id(&app), visited.last().copied());
+    assert_eq!(warm_ids(&app), visited[1..=WARM_TERMINALS]);
+
+    // Viewing a warm terminal again makes it the most recent.
+    let _ = app.update(Message::SelectWorktree(id, extra[0].clone()));
+    assert_eq!(shown_id(&app), Some(visited[1]));
+    let _ = app.update(Message::SelectWorktree(id, root.clone()));
+    assert!(
+        matches!(app.console, ConsoleState::Connecting(_)),
+        "root is cold"
+    );
+    assert_eq!(warm_ids(&app).last(), Some(&visited[1]));
+}
+
+#[test]
+fn warm_terminals_close_when_their_worktree_or_project_goes_away() {
+    let (_tmp, mut app, id, root, linked) = app_with_linked_checkout();
+    let _ = app.update(Message::SelectWorktree(id, root.clone()));
+    let root_terminal = attach_terminal(&mut app, &root);
+    let _ = app.update(Message::SelectWorktree(id, linked.clone()));
+    let linked_terminal = attach_terminal(&mut app, &linked);
+    app.select(id, None);
+    assert_eq!(warm_ids(&app), [root_terminal, linked_terminal]);
+
+    // The linked worktree's folder moves away: nothing to keep for it.
+    std::fs::rename(&linked, root.with_file_name("moved")).unwrap();
+    refresh_now(&mut app, id);
+    assert_eq!(warm_ids(&app), [root_terminal]);
+
+    // Removing the project closes the rest; their sessions are left alone.
+    app.pending_confirmation = Some(Confirmation::RemoveProject(id));
+    let _ = app.update(Message::ConfirmationAnswered(
+        Confirmation::RemoveProject(id),
+        true,
+    ));
+    assert!(app.warm.is_empty());
+}
+
+#[test]
+fn selecting_an_unavailable_worktree_shows_no_terminal() {
     let (_tmp, mut app, id, root, linked) = app_with_linked_checkout();
     std::fs::rename(&linked, root.with_file_name("moved")).unwrap();
     refresh_now(&mut app, id);
     let _ = app.update(Message::SelectWorktree(id, root.clone()));
-    attach_terminal(&mut app, &root);
+    let root_terminal = attach_terminal(&mut app, &root);
 
     let task = app.update(Message::SelectWorktree(id, linked));
     assert_eq!(task.units(), 0);
     assert!(matches!(app.console, ConsoleState::Detached));
+    assert_eq!(warm_ids(&app), [root_terminal]);
+}
+
+#[test]
+fn launch_warms_the_most_recently_attached_sessions_once() {
+    use crate::tmux::SessionActivity;
+    let (_tmp, mut app, id, root, linked) = app_with_linked_checkout();
+    let extra = add_worktrees(&mut app, &root, WARM_TERMINALS, true);
+    let gone = add_worktrees(&mut app, &root, 1, false);
+    let never = add_worktrees(&mut app, &root, 1, true);
+    let session = |path: &PathBuf, last_attached| {
+        let activity = SessionActivity {
+            last_activity: 1,
+            bell: false,
+            last_attached,
+        };
+        ((id, path.clone()), activity)
+    };
+    // Root (selected) was attached last; then the extras, newest first; then
+    // linked. `gone` is unavailable, and `never` never had a client.
+    let mut reports = vec![
+        session(&root, 900),
+        session(&linked, 100),
+        session(&gone[0], 800),
+        session(&never[0], 0),
+    ];
+    reports.extend((0..).zip(&extra).map(|(n, path)| session(path, 200 + n)));
+    let poll = |app: &mut App, reports: &Vec<_>| {
+        let _ = app.update(Message::SessionPollTick);
+        let request = app.session_request.unwrap();
+        app.update(Message::SessionsPolled(request, reports.clone()))
+    };
+
+    // Not until a terminal has a size to give the hidden ones.
+    let _ = app.update(Message::SelectWorktree(id, root.clone()));
+    assert_eq!(poll(&mut app, &reports).units(), 0);
+    attach_terminal(&mut app, &root);
+    lay_out_terminal(&mut app, iced::Size::new(800.0, 600.0));
+    assert_eq!(app.terminal_size, Some(iced::Size::new(800.0, 600.0)));
+
+    let mut expected: Vec<_> = extra.iter().rev().cloned().collect();
+    expected.truncate(WARM_TERMINALS);
+    let candidates: Vec<_> = app
+        .launch_warm_candidates()
+        .into_iter()
+        .map(|c| c.1)
+        .collect();
+    assert_eq!(candidates, expected, "newest first, linked doesn't fit");
+    assert_eq!(
+        poll(&mut app, &reports).units(),
+        WARM_TERMINALS,
+        "tmux prepares"
+    );
+    assert_eq!(poll(&mut app, &reports).units(), 0, "once per launch");
+
+    // Ready terminals join the pool as the least recently viewed.
+    let _ = app.update(Message::Warmed(
+        90,
+        extra[0].clone(),
+        Ok(waiting_shell(&extra[0])),
+    ));
+    let _ = app.update(Message::Warmed(
+        91,
+        extra[1].clone(),
+        Ok(waiting_shell(&extra[1])),
+    ));
+    assert_eq!(warm_ids(&app), [91, 90]);
+    // Not for the worktree on screen, one already warm, or a failed prepare.
+    let _ = app.update(Message::Warmed(92, root.clone(), Ok(waiting_shell(&root))));
+    let _ = app.update(Message::Warmed(
+        93,
+        extra[1].clone(),
+        Ok(waiting_shell(&extra[1])),
+    ));
+    let _ = app.update(Message::Warmed(94, extra[2].clone(), Err("ended".into())));
+    assert_eq!(warm_ids(&app), [91, 90]);
+    assert!(app.notice.is_none(), "warming up is quiet");
+
+    // Selecting one shows it at once.
+    let _ = app.update(Message::SelectWorktree(id, extra[0].clone()));
+    assert_eq!(shown_id(&app), Some(90));
+}
+
+#[test]
+fn a_bell_in_a_warm_terminal_badges_its_worktree_until_viewed() {
+    use crate::tmux::SessionActivity;
+    use sessions::SessionBadge;
+    let (_tmp, mut app, id, root, linked) = app_with_linked_checkout();
+    let _ = app.update(Message::SelectWorktree(id, root.clone()));
+    let root_terminal = attach_terminal(&mut app, &root);
+    let _ = app.update(Message::SelectWorktree(id, linked.clone()));
+    attach_terminal(&mut app, &linked);
+    let reports = [
+        (root.clone(), root_terminal),
+        (linked.clone(), shown_id(&app).unwrap()),
+    ];
+    let poll = |app: &mut App| {
+        let _ = app.update(Message::SessionPollTick);
+        let request = app.session_request.unwrap();
+        // tmux never flags these bells: each session has a client attached.
+        let reports = reports
+            .iter()
+            .map(|(path, _)| {
+                let activity = SessionActivity {
+                    last_activity: 1,
+                    bell: false,
+                    last_attached: 1,
+                };
+                ((id, path.clone()), activity)
+            })
+            .collect();
+        let _ = app.update(Message::SessionsPolled(request, reports));
+    };
+    let bell = |app: &mut App, terminal| {
+        let event =
+            iced_term::BackendCommand::ProcessAlacrittyEvent(iced_term::AlacrittyEvent::Bell);
+        let _ = app.update(Message::Terminal(iced_term::Event::BackendCall(
+            terminal, event,
+        )));
+    };
+    let badge = |app: &App, path: &Path| app.projects[0].session_badge(path);
+    poll(&mut app);
+
+    bell(&mut app, root_terminal);
+    assert_eq!(badge(&app, &root), Some(SessionBadge::Bell));
+    poll(&mut app);
+    assert_eq!(badge(&app, &root), Some(SessionBadge::Bell), "until viewed");
+
+    // A bell in the terminal on screen isn't news.
+    bell(&mut app, reports[1].1);
+    assert_eq!(badge(&app, &linked), Some(SessionBadge::Live));
+
+    let _ = app.update(Message::SelectWorktree(id, root.clone()));
+    assert_eq!(badge(&app, &root), Some(SessionBadge::Live));
 }
 
 /// Adds `count` linked worktrees (copies of `template` at new paths) to the
@@ -2172,16 +2358,19 @@ fn session_cleanup_runs_in_the_background_one_sweep_at_a_time() {
 }
 
 #[test]
-fn switching_into_a_closed_session_shows_why_it_was_closed() {
+fn opening_a_closed_session_shows_why_it_was_closed() {
     let (_tmp, mut app, id, root, linked) = app_with_linked_checkout();
     let _ = app.update(Message::SelectWorktree(id, root.clone()));
     answer_pr_lookups(&mut app, id, 1);
     attach_terminal(&mut app, &root);
 
     let _ = app.update(Message::SelectWorktree(id, linked.clone()));
-    let switch = switch_id(&app);
+    let ConsoleState::Connecting(connection) = app.console else {
+        panic!("expected a connection in progress");
+    };
     let notice = "Started a new terminal session. The previous one was closed automatically.";
-    let _ = app.update(Message::Switched(switch, Ok(Some(notice.into()))));
+    let ready = Connection::with_notice(waiting_shell(&linked), notice);
+    let _ = app.update(Message::Prepared(connection, Ok(ready)));
     assert_eq!(app.notice.as_deref(), Some(notice));
     assert!(matches!(app.console, ConsoleState::Attached(_)));
 }

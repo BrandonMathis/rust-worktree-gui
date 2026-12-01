@@ -1,5 +1,5 @@
 use crate::terminal_config::Preferences;
-use iced::{Element, Subscription, Task};
+use iced::{Element, Size, Subscription, Task};
 use iced_term::settings::{BackendSettings, Settings, ThemeSettings};
 use iced_term::{AlacrittyEvent, BackendCommand, Command, Event, Terminal, TerminalView};
 use std::path::{Path, PathBuf};
@@ -16,6 +16,10 @@ pub struct Console {
     /// How the tmux client exited, once alacritty_terminal reports it.
     status: Option<ExitStatus>,
     scale: f32,
+    /// The pane size the view last laid the terminal out at.
+    layout: Option<Size>,
+    /// The session rang the bell since `take_bell` last asked.
+    bell: bool,
 }
 
 impl Console {
@@ -44,6 +48,8 @@ impl Console {
             exited: false,
             status: None,
             scale,
+            layout: None,
+            bell: false,
         })
     }
 
@@ -51,18 +57,36 @@ impl Console {
         &self.worktree
     }
 
-    /// Records that the tmux client now shows `worktree`'s session.
-    pub fn switched_to(&mut self, worktree: PathBuf) {
-        self.worktree = worktree;
+    /// The pane size the view last laid this terminal out at, if it was ever
+    /// on screen.
+    pub fn layout_size(&self) -> Option<Size> {
+        self.layout
     }
 
-    /// The process id of the tmux client running in this terminal.
-    pub fn client_pid(&self) -> u32 {
-        self.widget.child_pid()
+    /// Sizes the terminal (and so its tmux client) for a pane of `size`
+    /// before it is on screen, as the view does once it lays it out. A hidden
+    /// terminal at the visible one's size keeps tmux from resizing its
+    /// session's windows, so showing it later needs no redraw.
+    pub fn resize_to(&mut self, size: Size) {
+        if self.layout != Some(size) && !self.exited {
+            self.layout = Some(size);
+            self.widget
+                .handle(Command::ProxyToBackend(BackendCommand::Resize(
+                    Some(size),
+                    None,
+                )));
+        }
+    }
+
+    /// True once if the session rang the bell since the last call. tmux
+    /// passes a bell on to its attached clients, but doesn't flag it for the
+    /// sidebar badge while one is attached (TRM-14), so a hidden terminal
+    /// reports it instead.
+    pub fn take_bell(&mut self) -> bool {
+        std::mem::take(&mut self.bell)
     }
 
     /// Identifies this terminal instance; a reconnect creates a new id.
-    #[cfg(any(test, feature = "perf"))]
     pub fn id(&self) -> u64 {
         self.widget.id
     }
@@ -114,8 +138,13 @@ impl Console {
         if id != self.widget.id || self.exited {
             return;
         }
-        if let BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::ChildExit(status)) = &cmd {
-            self.status = Some(*status);
+        match &cmd {
+            BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::ChildExit(status)) => {
+                self.status = Some(*status);
+            }
+            BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::Bell) => self.bell = true,
+            BackendCommand::Resize(Some(size), _) => self.layout = Some(*size),
+            _ => {}
         }
         let action = self.widget.handle(Command::ProxyToBackend(cmd));
         self.exited = matches!(action, iced_term::actions::Action::Shutdown);
