@@ -18,6 +18,9 @@ pub struct ProjectBookmark {
     pub worktree_names: BTreeMap<PathBuf, String>,
     /// Worktrees opened with a managed agent instead of a terminal.
     pub managed: BTreeSet<PathBuf>,
+    /// The order the user dragged the worktrees into, top first. Worktrees
+    /// not in it are listed above it, newest first.
+    pub worktree_order: Vec<PathBuf>,
 }
 
 impl From<Checkout> for ProjectBookmark {
@@ -26,6 +29,7 @@ impl From<Checkout> for ProjectBookmark {
             checkout,
             worktree_names: BTreeMap::new(),
             managed: BTreeSet::new(),
+            worktree_order: Vec::new(),
         }
     }
 }
@@ -38,6 +42,8 @@ struct Bookmark {
     worktree_names: Vec<WorktreeName>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     managed_worktrees: Vec<StoredPath>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    worktree_order: Vec<StoredPath>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -124,6 +130,11 @@ impl Store {
                     .into_iter()
                     .map(PathBuf::from)
                     .collect(),
+                worktree_order: bookmark
+                    .worktree_order
+                    .into_iter()
+                    .map(PathBuf::from)
+                    .collect(),
             });
         }
         Ok(projects)
@@ -145,6 +156,11 @@ impl Store {
                     .collect(),
                 managed_worktrees: project
                     .managed
+                    .iter()
+                    .map(|path| path.as_path().into())
+                    .collect(),
+                worktree_order: project
+                    .worktree_order
                     .iter()
                     .map(|path| path.as_path().into())
                     .collect(),
@@ -232,6 +248,32 @@ mod tests {
             !fs::read_to_string(&store.path)
                 .unwrap()
                 .contains("managed_worktrees")
+        );
+        assert_eq!(store.load().unwrap(), [project]);
+    }
+
+    #[test]
+    fn the_dragged_worktree_order_is_saved_with_its_bookmark() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store {
+            path: tmp.path().join("projects.json"),
+        };
+        let mut project = ProjectBookmark::from(Checkout {
+            root: tmp.path().join("repo"),
+            common_dir: tmp.path().join("repo/.git"),
+        });
+        let odd = tmp.path().join(OsString::from_vec(b"tree\n\xff".to_vec()));
+        project.worktree_order = vec![odd, tmp.path().join("repo"), tmp.path().join("b")];
+        store.save([project.clone()]).unwrap();
+        assert_eq!(store.load().unwrap(), [project.clone()]);
+
+        // Without a dragged order, the file keeps its old format.
+        project.worktree_order.clear();
+        store.save([project.clone()]).unwrap();
+        assert!(
+            !fs::read_to_string(&store.path)
+                .unwrap()
+                .contains("worktree_order")
         );
         assert_eq!(store.load().unwrap(), [project]);
     }

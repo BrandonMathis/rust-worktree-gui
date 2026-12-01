@@ -1,13 +1,15 @@
 //! Project bookmarks, refreshing worktrees from Git, and display names.
 
 use super::pull_requests::Lookup;
-use super::{App, ConsoleState, Message, PickMode, Project, ProjectId, Selection, background};
+use super::{
+    App, ConsoleState, Message, PickMode, Project, ProjectId, Selection, Slot, background,
+};
 use crate::config::ProjectBookmark;
 use crate::git::{self, Checkout, Worktree};
 use crate::pull_request::PullRequest;
 use iced::Task;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Why a refresh runs. A manual Refresh looks up every PR again; an
 /// automatic one (window focus, Git metadata change) keeps the PR answers of
@@ -24,7 +26,7 @@ pub(super) const WORKTREE_LIMIT: usize = 10;
 
 /// What the sidebar lists under an expanded project.
 pub(super) struct SidebarRows<'a> {
-    /// The worktree rows, in Git's order.
+    /// The worktree rows, in the user's order (`Project::ordered_worktrees`).
     pub(super) rows: Vec<&'a Worktree>,
     /// How many more "Show N more" would list.
     pub(super) hidden: usize,
@@ -38,6 +40,7 @@ impl Project {
             checkout: self.checkout.clone(),
             worktree_names: self.worktree_names.clone(),
             managed: self.managed.clone(),
+            worktree_order: self.worktree_order.clone(),
         }
     }
 
@@ -55,7 +58,28 @@ impl Project {
         self.inventory.as_deref().unwrap_or_default()
     }
 
-    /// The worktrees the sidebar lists under this project. Unavailable ones
+    /// Every worktree in the order the sidebar lists them. Worktrees the user
+    /// hasn't dragged (all of them, until the first drag) come first, newest
+    /// first by when their directory was created. The ones the user dragged
+    /// follow in the saved order. So a worktree created after a drag still
+    /// appears at the top.
+    pub(super) fn ordered_worktrees(&self) -> Vec<&Worktree> {
+        let mut trees: Vec<&Worktree> = self.worktrees().iter().collect();
+        // `None` sorts before `Some`, so unsaved worktrees lead. `Reverse`
+        // puts the newest first, and a missing time after any known one.
+        // The sort is stable (ties keep Git's order) and finds each key once.
+        trees.sort_by_cached_key(|tree| {
+            let saved = self
+                .worktree_order
+                .iter()
+                .position(|path| *path == tree.path);
+            (saved, std::cmp::Reverse(tree.created))
+        });
+        trees
+    }
+
+    /// The worktrees the sidebar lists under this project, in the order of
+    /// [`Self::ordered_worktrees`]. Unavailable ones
     /// (see [`Worktree::unavailable_reason`]) are left out; the project menu
     /// counts them and opens a list of them instead. Until the user shows them
     /// all, only the first [`WORKTREE_LIMIT`] of the rest are listed. The
@@ -65,8 +89,8 @@ impl Project {
     pub(super) fn sidebar_rows(&self, selected: Option<&Path>) -> SidebarRows<'_> {
         let is_selected = |tree: &Worktree| Some(tree.path.as_path()) == selected;
         let listed: Vec<&Worktree> = self
-            .worktrees()
-            .iter()
+            .ordered_worktrees()
+            .into_iter()
             .filter(|tree| tree.unavailable_reason().is_none() || is_selected(tree))
             .collect();
         let collapsible = listed.len() > WORKTREE_LIMIT;
@@ -118,6 +142,7 @@ impl App {
             checkout: bookmark.checkout,
             worktree_names: bookmark.worktree_names,
             managed: bookmark.managed,
+            worktree_order: bookmark.worktree_order,
             expanded: false,
             show_all_worktrees: false,
             refresh_id: None,
@@ -342,6 +367,56 @@ impl App {
         // stays with it, and selection and async results refer to its stable ID.
         let project = self.projects.remove(from);
         self.projects.insert(to, project);
+        Ok(())
+    }
+
+    /// Moves a worktree next to another one of the same project, and saves the
+    /// project's whole order (every worktree Git lists, including unavailable
+    /// ones) with its bookmark. Paths Git no longer lists drop out of it.
+    pub(super) fn reorder_worktree(
+        &mut self,
+        id: ProjectId,
+        source: &Path,
+        slot: Slot<PathBuf>,
+    ) -> Result<(), String> {
+        let Some(project) = self.projects.iter().find(|p| p.id == id) else {
+            return Ok(());
+        };
+        let current: Vec<PathBuf> = project
+            .ordered_worktrees()
+            .into_iter()
+            .map(|tree| tree.path.clone())
+            .collect();
+        let mut order = current.clone();
+        let Some(from) = order.iter().position(|path| path == source) else {
+            return Ok(());
+        };
+        let moved = order.remove(from);
+        let (target, after) = match &slot {
+            Slot::Before(path) => (path, false),
+            Slot::After(path) => (path, true),
+        };
+        // Dropped next to a worktree that is gone (or itself): nothing to do.
+        let Some(at) = order.iter().position(|path| path == target) else {
+            return Ok(());
+        };
+        order.insert(at + usize::from(after), moved);
+        if order == current {
+            return Ok(());
+        }
+
+        let mut updated = project.bookmark();
+        updated.worktree_order = order;
+        self.save(self.projects.iter().map(|p| {
+            if p.id == id {
+                updated.clone()
+            } else {
+                p.bookmark()
+            }
+        }))?;
+        if let Some(project) = self.projects.iter_mut().find(|p| p.id == id) {
+            project.worktree_order = updated.worktree_order;
+        }
         Ok(())
     }
 

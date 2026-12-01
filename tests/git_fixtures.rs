@@ -73,12 +73,15 @@ fn refresh_finds_external_additions_and_missing_directories() {
     assert_eq!(trees[1].path, detached);
     assert_eq!(trees[1].label(), "Detached HEAD");
     assert!(trees[1].unavailable_reason().is_none());
+    // The sidebar sorts by when each directory was created (UI-18).
+    assert!(trees[1].created.is_some() && trees[1].created >= trees[0].created);
 
     std::fs::remove_dir_all(&detached).unwrap();
     let trees = git::inventory(&main).unwrap();
     assert_eq!(trees.len(), 2);
     assert_eq!(trees[1].path, detached);
     assert!(trees[1].prunable.is_some());
+    assert_eq!(trees[1].created, None);
     assert!(trees[1].unavailable_reason().is_some());
 
     run_git(&root, &["worktree", "prune"]);
