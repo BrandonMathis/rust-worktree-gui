@@ -21,4 +21,3 @@
 ## Out of scope
 
 - Automatic repository discovery or scanning.
-- Creating worktrees from the GUI (`PLAN.md` step 4, deferred).

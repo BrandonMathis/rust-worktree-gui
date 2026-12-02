@@ -149,6 +149,13 @@ module CaptureStates
       open: "earlier-chats",
       prompt: "Add an audit log entry for every API request, with tests.",
       settle: 4
+    },
+    {
+      name: "10-new-worktree",
+      title: "New Worktree — start from a new branch, an existing branch or a pull request",
+      size: "1120x720",
+      covers: %w[src/create.rs src/app/creation.rs],
+      open: "new-worktree"
     }
   ].freeze
 

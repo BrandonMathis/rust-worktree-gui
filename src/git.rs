@@ -131,12 +131,146 @@ pub fn new_project(destination: &Path) -> Result<Checkout, String> {
     })
 }
 
+/// What a new worktree checks out (the New Worktree form's **Start from**).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// A new branch named `branch`, starting at the commit `base` names.
+    NewBranch { branch: String, base: String },
+    /// A branch that already exists, local or on a remote.
+    Branch(BranchRef),
+    /// The head commit of a GitHub pull request.
+    PullRequest(PullRequestHead),
+}
+
+/// An existing branch a worktree can check out.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BranchRef {
+    /// `refs/heads/<name>`.
+    Local(String),
+    /// `refs/remotes/<remote>/<name>`. Checking it out creates a local branch
+    /// `<name>` that tracks it.
+    Remote { remote: String, name: String },
+}
+
+impl BranchRef {
+    /// The local branch the worktree ends up on.
+    pub fn local_name(&self) -> &str {
+        match self {
+            Self::Local(name) | Self::Remote { name, .. } => name,
+        }
+    }
+}
+
+/// `Display` is what the branch dropdown shows and searches.
+impl std::fmt::Display for BranchRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local(name) => f.write_str(name),
+            Self::Remote { remote, name } => write!(f, "{remote}/{name}"),
+        }
+    }
+}
+
+/// What Git needs to check out a pull request (see `pull_request::Open`).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PullRequestHead {
+    pub number: u64,
+    /// The head branch's name in the repository it lives in.
+    pub branch: String,
+    /// Whether the head branch lives in a fork rather than this repository.
+    pub fork: bool,
+    /// The base repository as `https://host/owner/name`, taken from the PR's URL.
+    pub repository: String,
+}
+
+impl PullRequestHead {
+    /// The local branch the worktree checks out: the head branch itself for a PR
+    /// from this repository, `pr-<number>` for a fork's, whose branch name
+    /// (often `main` or `patch-1`) could clash with one here.
+    pub fn local_branch(&self) -> String {
+        if self.fork {
+            format!("pr-{}", self.number)
+        } else {
+            self.branch.clone()
+        }
+    }
+}
+
+/// The branches a new worktree can check out: local branches not checked out in
+/// any worktree (Git allows a branch in only one), then remote-tracking branches
+/// that have no local branch of the same name. Reads local refs only; nothing is
+/// fetched. Ref names that aren't UTF-8 are left out, since they couldn't be
+/// passed back to Git exactly.
+pub fn branches(cwd: &Path) -> Result<Vec<BranchRef>, String> {
+    let remotes = git(cwd, &["remote"])?;
+    let remotes: Vec<&str> = std::str::from_utf8(&remotes)
+        .unwrap_or_default()
+        .lines()
+        .collect();
+    // Ref names can't contain control characters, so a tab separates fields
+    // safely. `%(worktreepath)` is printed only as a flag: paths may contain
+    // tabs and newlines.
+    let refs = git(
+        cwd,
+        &[
+            "for-each-ref",
+            "--format=%(refname)\t%(symref)\t%(if)%(worktreepath)%(then)checked-out%(end)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )?;
+    let mut local = std::collections::BTreeSet::new();
+    let mut listed = Vec::new();
+    for line in refs.split(|&byte| byte == b'\n') {
+        let Ok(line) = std::str::from_utf8(line) else {
+            continue;
+        };
+        let mut fields = line.split('\t');
+        let (Some(refname), Some(symref), Some(checked_out)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if let Some(name) = refname.strip_prefix("refs/heads/") {
+            local.insert(name.to_owned());
+            if checked_out.is_empty() {
+                listed.push(BranchRef::Local(name.to_owned()));
+            }
+        } else if let Some(rest) = refname.strip_prefix("refs/remotes/")
+            && symref.is_empty() // `origin/HEAD` points at another branch.
+            // Remote names may contain `/`, so prefer the longest that matches.
+            && let Some(remote) = remotes
+                .iter()
+                .filter(|remote| rest.starts_with(&format!("{remote}/")))
+                .max_by_key(|remote| remote.len())
+        {
+            let name = &rest[remote.len() + 1..];
+            listed.push(BranchRef::Remote {
+                remote: (*remote).to_owned(),
+                name: name.to_owned(),
+            });
+        }
+    }
+    // `for-each-ref` lists `refs/heads` first, so every local name is known now.
+    listed.retain(|branch| match branch {
+        BranchRef::Local(_) => true,
+        BranchRef::Remote { name, .. } => !local.contains(name),
+    });
+    Ok(listed)
+}
+
+/// Creates a linked worktree at `destination` (which must not exist yet) that
+/// checks out `start`. Git runs in `source`, a live checkout of the project that
+/// resolves the new branch's base. Blocking: run it with `background(...)`.
+///
+/// Only a pull request touches the network: it fetches the PR's head from the
+/// remote that points to its repository (or from the repository's URL if none
+/// does). An existing local branch is checked out as it is, never reset.
 pub fn add_worktree(
     anchor: &Checkout,
     source: &Path,
-    branch: &str,
+    start: &Start,
     destination: &Path,
-    base: &str,
 ) -> Result<PathBuf, String> {
     let source_checkout = discover(source)?;
     if source_checkout.root != source || source_checkout.common_dir != anchor.common_dir {
@@ -144,37 +278,167 @@ pub fn add_worktree(
             "The source checkout no longer belongs to this project. Refresh and try again.".into(),
         );
     }
-    if branch.is_empty() || branch.starts_with('-') || destination.symlink_metadata().is_ok() {
-        return Err(
-            "Use a valid new branch and a destination folder that does not exist yet.".into(),
-        );
+    if destination.symlink_metadata().is_ok() {
+        return Err(format!(
+            "{} already exists. Choose another folder name.",
+            destination.display()
+        ));
     }
-    git(
-        source,
-        &["check-ref-format", &format!("refs/heads/{branch}")],
-    )?;
-    let revision = git(source, &["rev-parse", "--verify", "--end-of-options", &format!("{base}^{{commit}}")])
-        .map_err(|error| format!("Base ref {base} must point to a commit. For a new repository, make its first commit before adding a worktree. {error}"))?;
-    let revision = String::from_utf8_lossy(&revision);
-    let revision = revision.trim();
-    git_args_with(
-        source,
-        &[
-            OsStr::new("-c"),
-            OsStr::new("core.hooksPath=/dev/null"),
-            OsStr::new("worktree"),
-            OsStr::new("add"),
-            OsStr::new("-b"),
-            OsStr::new(branch),
-            OsStr::new("--"),
-            destination.as_os_str(),
-            OsStr::new(revision),
-        ],
-        CHECKOUT_TIMEOUT,
-    )?;
+    match start {
+        Start::NewBranch { branch, base } => {
+            check_new_branch(source, branch)?;
+            let revision = commit_of(source, base).map_err(|error| format!("Base ref {base} must point to a commit. For a new repository, make its first commit before adding a worktree. {error}"))?;
+            worktree_add(source, &["-b", branch], destination, &revision)?;
+        }
+        Start::Branch(BranchRef::Local(name)) => {
+            if !local_branch_exists(source, name) {
+                return Err(format!("Branch {name} no longer exists. Choose another."));
+            }
+            worktree_add(source, &[], destination, name)?;
+        }
+        Start::Branch(BranchRef::Remote { remote, name }) => {
+            check_new_branch(source, name)?;
+            let tracked = format!("refs/remotes/{remote}/{name}");
+            worktree_add(source, &["--track", "-b", name], destination, &tracked)?;
+        }
+        Start::PullRequest(pr) => add_pull_request_worktree(source, pr, destination)?,
+    }
     Ok(destination
         .canonicalize()
         .unwrap_or_else(|_| destination.to_path_buf()))
+}
+
+fn add_pull_request_worktree(
+    source: &Path,
+    pr: &PullRequestHead,
+    destination: &Path,
+) -> Result<(), String> {
+    let branch = pr.local_branch();
+    if local_branch_exists(source, &branch) {
+        return worktree_add(source, &[], destination, &branch);
+    }
+    check_new_branch(source, &branch)?;
+    let remote = remote_for(source, &pr.repository);
+    // A PR from this repository: fetch its branch like `git fetch` would and
+    // track it, so pull and push work as usual in the new worktree.
+    if !pr.fork
+        && let Some(remote) = &remote
+    {
+        let tracked = format!("refs/remotes/{remote}/{branch}");
+        fetch(source, remote, &format!("+refs/heads/{branch}:{tracked}"))?;
+        return worktree_add(source, &["--track", "-b", &branch], destination, &tracked);
+    }
+    // A fork's PR (or no remote for this repository): GitHub keeps every PR's
+    // head at `refs/pull/<n>/head` in the base repository.
+    let from = remote.unwrap_or_else(|| format!("{}.git", pr.repository));
+    fetch(source, &from, &format!("refs/pull/{}/head", pr.number))?;
+    let revision = commit_of(source, "FETCH_HEAD")?;
+    worktree_add(source, &["-b", &branch], destination, &revision)
+}
+
+/// Fails unless `branch` is a valid name for a branch that doesn't exist yet.
+fn check_new_branch(source: &Path, branch: &str) -> Result<(), String> {
+    if branch.is_empty()
+        || branch.starts_with('-')
+        || git(
+            source,
+            &["check-ref-format", &format!("refs/heads/{branch}")],
+        )
+        .is_err()
+    {
+        return Err(format!("{branch:?} is not a valid branch name."));
+    }
+    if local_branch_exists(source, branch) {
+        return Err(format!(
+            "A branch named {branch} already exists. Choose it under Existing Branch instead."
+        ));
+    }
+    Ok(())
+}
+
+fn local_branch_exists(source: &Path, branch: &str) -> bool {
+    git(
+        source,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .is_ok()
+}
+
+/// The full commit hash `revision` names.
+fn commit_of(source: &Path, revision: &str) -> Result<String, String> {
+    let hash = git(
+        source,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{revision}^{{commit}}"),
+        ],
+    )?;
+    Ok(String::from_utf8_lossy(&hash).trim().to_owned())
+}
+
+/// `git worktree add <options> -- <destination> <commit-ish>`, without running
+/// the repository's hooks.
+fn worktree_add(
+    source: &Path,
+    options: &[&str],
+    destination: &Path,
+    commit: &str,
+) -> Result<(), String> {
+    let mut args: Vec<&OsStr> = ["-c", "core.hooksPath=/dev/null", "worktree", "add"]
+        .into_iter()
+        .chain(options.iter().copied())
+        .chain(["--"])
+        .map(OsStr::new)
+        .collect();
+    args.push(destination.as_os_str());
+    args.push(OsStr::new(commit));
+    git_args_with(source, &args, CHECKOUT_TIMEOUT).map(drop)
+}
+
+fn fetch(source: &Path, from: &str, refspec: &str) -> Result<(), String> {
+    let args = [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "fetch",
+        "--no-tags",
+        "--",
+        from,
+        refspec,
+    ];
+    let args: Vec<&OsStr> = args.into_iter().map(OsStr::new).collect();
+    git_args_with(source, &args, CHECKOUT_TIMEOUT).map(drop)
+}
+
+/// The remote whose URL points to `repository` (`https://host/owner/name`),
+/// compared by `owner/name` so SSH, HTTPS and host-alias URLs all match.
+fn remote_for(source: &Path, repository: &str) -> Option<String> {
+    let wanted = owner_and_name(repository)?;
+    // Exits with an error when no remote is configured: then there's no match.
+    let config = git(source, &["config", "--get-regexp", r"^remote\..*\.url$"]).ok()?;
+    String::from_utf8_lossy(&config).lines().find_map(|line| {
+        let (key, url) = line.split_once(' ')?;
+        let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
+        (owner_and_name(url)? == wanted).then(|| name.to_owned())
+    })
+}
+
+/// `owner/name` (lowercase) from a repository URL or path: the last two path
+/// segments, without a trailing `/` or `.git`. `git@host:owner/name.git`,
+/// `https://host/owner/name` and `/srv/owner/name.git` all work.
+fn owner_and_name(url: &str) -> Option<String> {
+    let url = url.trim().trim_end_matches('/');
+    let url = url.strip_suffix(".git").unwrap_or(url);
+    let mut segments = url.rsplit(['/', ':']);
+    let name = segments.next().filter(|s| !s.is_empty())?;
+    let owner = segments.next().filter(|s| !s.is_empty())?;
+    Some(format!("{owner}/{name}").to_lowercase())
 }
 
 fn git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -206,6 +470,8 @@ fn run_git(
         .join(" ");
     let mut command = runner::command(program);
     command.arg("-C").arg(cwd).args(args);
+    // A fetch must fail rather than wait for a password nobody can type.
+    command.env("GIT_TERMINAL_PROMPT", "0");
     let output = runner::run(&mut command, timeout).map_err(|error| match error {
         runner::RunError::TimedOut(_) => format!(
             "git {shown} in {} {error}. Refresh to try again.",

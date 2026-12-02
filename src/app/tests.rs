@@ -1,6 +1,6 @@
 use super::terminal_pane::WARM_TERMINALS;
 use super::*;
-use crate::git_fixtures::{fixture, run_git};
+use crate::git_fixtures::{fixture, new_branch, run_git};
 
 #[test]
 fn only_completed_unhandled_file_drops_request_a_paste() {
@@ -1577,6 +1577,66 @@ fn user_prompts(app: &App, path: &Path) -> Vec<String> {
 }
 
 #[test]
+fn new_worktree_lists_branches_or_pull_requests_once_and_checks_out_the_choice() {
+    let (_tmp, mut app, id, root, _linked) = app_with_linked_checkout();
+    run_git(&root, &["branch", "-q", "feature/ready"]);
+    let _ = app.update(Message::NewWorktree(id));
+    let form = |message| Message::Creation(message);
+    let source = |source| form(create::Message::Source(source));
+
+    // Each list loads in the background the first time its source is chosen.
+    assert_eq!(app.update(source(create::Source::Branch)).units(), 1);
+    assert_eq!(app.update(source(create::Source::PullRequest)).units(), 1);
+    assert_eq!(
+        app.update(source(create::Source::Branch)).units(),
+        0,
+        "still loading"
+    );
+    let draft = app.creation.as_ref().unwrap();
+    assert_eq!(draft.destination(), Err("Choose a branch."));
+
+    // An answer for another project is ignored; this project's fills the list.
+    let listed = git::branches(&root);
+    assert_eq!(
+        listed,
+        Ok(vec![git::BranchRef::Local("feature/ready".into())])
+    );
+    let _ = app.update(Message::BranchesListed(ProjectId(id.0 + 1), Ok(vec![])));
+    assert!(matches!(
+        app.creation.as_ref().unwrap().branches,
+        create::Options::Loading
+    ));
+    let _ = app.update(Message::BranchesListed(id, listed.clone()));
+    let create::Options::Loaded(options) = &app.creation.as_ref().unwrap().branches else {
+        panic!("the branches are listed");
+    };
+    assert_eq!(options.options(), listed.as_deref().unwrap());
+
+    // A failed lookup is shown, and choosing the source again retries it.
+    let error = "gh pr list failed: gh auth login".to_owned();
+    let _ = app.update(Message::OpenPullRequestsListed(id, Err(error.clone())));
+    assert!(matches!(
+        &app.creation.as_ref().unwrap().pull_requests,
+        create::Options::Failed(shown) if *shown == error
+    ));
+    assert_eq!(app.update(source(create::Source::PullRequest)).units(), 1);
+
+    // Picking a branch names the folder after it and creates the worktree.
+    let _ = app.update(source(create::Source::Branch));
+    let branch = git::BranchRef::Local("feature/ready".into());
+    let _ = app.update(form(create::Message::ChooseBranch(branch.clone())));
+    let draft = app.creation.as_ref().unwrap();
+    assert_eq!(draft.start(), Ok(git::Start::Branch(branch)));
+    // The fixture's repository name has a newline, which no folder name may.
+    assert!(draft.suggested_name().ends_with("-feature-ready"));
+    let _ = app.update(form(create::Message::Name("ready tree".into())));
+    let destination = app.creation.as_ref().unwrap().destination();
+    assert_eq!(destination, Ok(root.with_file_name("ready tree")));
+    assert_eq!(app.update(form(create::Message::Confirm)).units(), 1);
+    assert!(app.creation.as_ref().unwrap().submitting);
+}
+
+#[test]
 fn a_new_managed_worktree_opens_the_agent_prompt_instead_of_a_terminal() {
     let (tmp, mut app, id, root, _linked) = app_with_linked_checkout();
     let config = tmp.path().join("config/projects.json");
@@ -1589,7 +1649,7 @@ fn a_new_managed_worktree_opens_the_agent_prompt_instead_of_a_terminal() {
 
     let checkout = app.projects[0].checkout.clone();
     let destination = root.with_file_name("agent tree");
-    let created = git::add_worktree(&checkout, &root, "agent-work", &destination, "HEAD");
+    let created = git::add_worktree(&checkout, &root, &new_branch("agent-work"), &destination);
     let path = created.clone().unwrap();
     let _ = app.update(Message::WorktreeCreated(id, created));
     assert!(app.creation.is_none());
