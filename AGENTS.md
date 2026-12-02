@@ -1,6 +1,6 @@
 # Agent instructions — Worktree Browser
 
-A macOS desktop app in Rust ([iced](https://iced.rs)) for working across Git worktrees. What the app does is specified in `docs/frd/`; this file covers how to work on it.
+A macOS desktop app in Rust ([iced](https://iced.rs)) for working across Git worktrees. What the app does is described in `docs/frd/`; this file covers how to work on it.
 
 The project is also a learning exercise: the owner is a React developer learning Rust. Prefer idiomatic, conventional Rust. Explain non-obvious Rust or iced patterns briefly in comments or replies, rather than writing clever code.
 
@@ -40,13 +40,13 @@ Ruby helper scripts have tests next to them (`scripts/test/`, `script/capture/te
 - `cargo-deny` 0.22+ needs a newer Rust than the pin, so install `cargo-deny@0.21.0` locally.
 - To simulate a missing tmux, run with `WORKTREE_BROWSER_TMUX=/nonexistent/tmux`.
 
-## Requirements are the spec
+## Specs and tests
 
-- `docs/frd/` is the only requirements document. Each requirement has an ID (such as `TRM-04`) and names the test that verifies it. Don't create a separate summary such as `docs/REQUIREMENTS.md`.
-- When you add or change core functionality, update the matching FRD row (or add a new ID) and add or adjust a test in the same change. Name tests as behavior sentences, e.g. `unavailable_worktrees_never_start_a_terminal`, and cite them in the FRD.
-- The FRD covers core functionality only: what the app does for the user, such as features, workflows, what it reads or changes, and its safety rules. Don't edit it for visual polish or small tweaks (padding, spacing, colors, sizes, icons, wording), even when an existing row mentions the detail. Those changes ship with the code alone.
-- Mark anything a unit test can't observe (rendering, macOS integration) as **Manual**, with the check to perform.
-- Don't keep requirement counts or totals in `docs/frd/README.md`; every feature would edit the same lines and conflict.
+- **Tests are the detailed spec.** Every change to behavior adds or adjusts a test in the same change. Name tests as behavior sentences, e.g. `unavailable_worktrees_never_start_a_terminal`. Edge cases, limits, timings and failure handling are pinned there, not in a document; `cargo test --locked -- --list` is the index.
+- `docs/frd/` describes what the app does for the user, one short page per area: its goal, feature-level behavior, manual checks and what is out of scope. It is the only such document. Don't create a separate summary such as `docs/REQUIREMENTS.md`.
+- Edit a page only when a feature, a workflow, or what the app reads or changes is different. Most pull requests don't touch `docs/frd/`. Don't edit it for an edge case, a timing, a flag, or visual polish and small tweaks (padding, spacing, colors, sizes, icons, wording), even when a bullet mentions the detail. Those ship with the code and its tests alone.
+- Keep the pages free of merge conflicts: one bullet per line, added under the heading it belongs to rather than at the end of the page. No requirement IDs, numbering, priority or status, test names, counts or quoted requests. Refer to a behavior by describing it or linking its page, in code comments too.
+- Put anything a unit test can't observe (rendering, macOS integration) under the page's **Manual checks**, as the steps to perform.
 - `PLAN.md` is historical. Don't treat it as current.
 
 ## Architecture
@@ -61,21 +61,21 @@ Elm-style iced app: `App` state → `Message` → `App::update` returns a `Task`
 
 ## Rules
 
-- **Never commit code review documents.** Review findings, audits and refactor wish lists stay out of the repository (in the PR, an issue or an untracked file). Record the outcome as FRD rows and tests instead.
-- **Git is the source of truth.** Never cache the worktree inventory, and don't depend on third-party worktree metadata. Persist only user preferences, never derived state. The one exception is `conversations.json`: the harness's id for each agent conversation a managed worktree can resume, never its messages, which stay in the harness's own session files and are read back through the bridge. The other is `closed-sessions.json`, the log of tmux sessions the idle cleanup closed, so reopening that worktree can explain why its shell is new (TRM-25).
-- **Never destroy user state.** The app must not remove or prune worktrees, delete files, kill tmux sessions (except the idle cleanup in `session_cleanup.rs`, TRM-22 to TRM-25), or write to the user's tmux or Alacritty config. Removing a project removes only the bookmark.
+- **Never commit code review documents.** Review findings, audits and refactor wish lists stay out of the repository (in the PR, an issue or an untracked file). Record the outcome as tests, and as a spec bullet when a feature changes, instead.
+- **Git is the source of truth.** Never cache the worktree inventory, and don't depend on third-party worktree metadata. Persist only user preferences, never derived state. The one exception is `conversations.json`: the harness's id for each agent conversation a managed worktree can resume, never its messages, which stay in the harness's own session files and are read back through the bridge. The other is `closed-sessions.json`, the log of tmux sessions the idle cleanup closed, so reopening that worktree can explain why its shell is new.
+- **Never destroy user state.** The app must not remove or prune worktrees, delete files, kill tmux sessions (except the idle cleanup in `session_cleanup.rs`), or write to the user's tmux or Alacritty config. Removing a project removes only the bookmark.
 - **tmux session names must stay stable.** Changing how they're derived orphans users' running sessions, so it needs a migration (see `src/tmux.rs`).
 - **Subprocesses use argument vectors**, never shell strings. Keep paths as `PathBuf`/`OsString` end to end; they may contain spaces, newlines or non-UTF-8 bytes. Strip Git environment overrides (`GIT_DIR` etc.) when running git.
 - **No blocking work on the UI thread.** Run subprocesses and I/O in a `Task` and return a typed result as a `Message`. Guard async results with a request or epoch id so stale answers are ignored; follow the existing patterns.
 - **Only open HTTPS URLs** with the OS opener.
 - **Agents go through the bridge.** Talk to a coding agent only through its SDK in `agent-bridge/`, never by scraping a terminal. Keep the worktree path out of JSON (it is the bridge's working directory), guard bridge events with the session id, and never install the SDKs without the user asking.
 - **Errors** are user-facing `String`s shown in the app. Never `unwrap` or `panic` on I/O or subprocess results outside tests.
-- **Styling:** colors come from the `Palette` passed into each view and style (see `src/style.rs`); never hard-code a color. Look and layout requirements are in the FRD (`UI-*`).
+- **Styling:** colors come from the `Palette` passed into each view and style (see `src/style.rs`); never hard-code a color. The look and layout are described in `docs/frd/FRD-07-interface.md`.
 - Keep `pub` minimal. This is a single binary crate.
 
 ## Tests
 
-- Test the behavior a user or an FRD requirement depends on. Don't add tests to raise coverage, exercise trivial getters or library code, or pin implementation details. Coverage is a signal for finding untested behavior, not a target.
+- Test the behavior a user or a spec page depends on. Don't add tests to raise coverage, exercise trivial getters or library code, or pin implementation details. Coverage is a signal for finding untested behavior, not a target.
 - Unit tests live next to the code in `#[cfg(test)] mod tests`. Use `tests/git_fixtures.rs` to build real temporary repositories; its paths deliberately contain spaces and newlines.
 - Drive the app state machine through `App::update` with a temporary bookmark store, and use `Task::units()` to assert which background work started. See `src/app/tests.rs` for the helpers.
 - Tests that need tmux use their own `-S <tmpdir>/sock -f /dev/null` server and skip if tmux is missing. Never touch the app's real tmux socket or the user's home config from a test.

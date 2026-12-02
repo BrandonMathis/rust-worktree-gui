@@ -13,7 +13,7 @@ const SOCKET: &str = "worktree-browser";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Which session a terminal connection landed on, so the app can tell
-/// the user when an earlier session for this worktree was closed (TRM-25).
+/// the user when an earlier session for this worktree was closed.
 #[derive(Clone, Debug)]
 pub struct Opened {
     /// Both names this worktree's session can have (short, then pre-migration legacy).
@@ -181,7 +181,7 @@ pub fn session_names(common_dir: &Path, worktree: &Path) -> [String; 2] {
 
 /// True for names this app generates: `wt-` plus 10 (current) or 32 (legacy)
 /// lowercase hex digits. Anything else on the socket was made by someone else
-/// and is never cleaned up (TRM-23).
+/// and is never cleaned up.
 pub fn is_app_session(name: &str) -> bool {
     name.strip_prefix("wt-").is_some_and(|hex| {
         matches!(hex.len(), 10 | 32) && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -198,7 +198,7 @@ pub fn app_server() -> Result<impl Fn() -> Command, String> {
     Ok(move || tmux_command(&executable))
 }
 
-/// One session as the idle cleanup sees it (TRM-22).
+/// One session as the idle cleanup sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdleSession {
     pub name: String,
@@ -584,7 +584,7 @@ pub(crate) mod tests {
         assert!(list_sessions(Command::new("/nonexistent/tmux")).is_empty());
     }
 
-    /// Why warm terminals report bells themselves (TRM-14): tmux doesn't flag
+    /// Why warm terminals report bells themselves: tmux doesn't flag
     /// a bell in the window an attached client shows, but passes it on to
     /// that client, which here is a hidden terminal nobody is looking at.
     #[test]

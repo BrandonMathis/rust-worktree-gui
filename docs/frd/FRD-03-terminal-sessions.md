@@ -1,49 +1,72 @@
-# FRD-03 — Embedded terminal and tmux sessions
+# Embedded terminal and tmux sessions
 
-**Goal:** clicking a worktree drops the user into a persistent shell for that worktree, inside the app window, like the VS Code agents view.
+**Goal:** clicking a worktree drops the user into a persistent shell for that worktree, inside the app window.
 
-**Sources:**
-- 2026-11-20T22:08Z: *"We want Alacritty running inside of the GUI, not as a separate window… when we click into a work tree, the terminal session opens right back up and a TMUX session is opened or resumed for that specific worktree."*
-- 2026-11-20T22:25Z: *"Z shell is default inside of terminal."*
-- 2026-11-20T22:44Z: *"shorten the tmux session name."*
-- Follow-up request: *"I'm having issues with anything related to mouse clicking and dragging, such as highlighting a portion of text… or clicking and dragging one of the borderlines between panes in tmux to resize them."*
-- 2026-11-25: *"Our goal is to make sure that we're not taking up extraneous resources, so we don't need an overly aggressive cleanup."* The owner chose automatic cleanup: orphaned sessions after 1 idle day, all others after 7 idle days, busy panes included, *"but have some notice present that the tmux session was killed if a user ever goes to resume that worktree."*
-- Follow-up request: *"Allow me to drag and drop images into the Worktree Browser terminal window, and it will paste the path to that file."*
+## Terminal
 
-This supersedes the original plan (`PLAN.md`), which launched Alacritty as an external window.
+- The terminal is embedded in the main window, using Alacritty's terminal engine. It doesn't need the Alacritty app and opens no other window.
+- Selecting an available worktree connects its terminal at once. Unavailable worktrees never start one.
+- The header shows the connection state (**Connecting…**, **Attached**, **Detached**, **Could not connect**) with the matching action.
+- If the terminal's tmux client fails, the notice bar says how. A shell that simply exits shows no error.
+- Heavy output never freezes the app, including during a window resize, zoom or scroll.
 
-| ID | Priority | Requirement | Verification | Status |
-| --- | --- | --- | --- | --- |
-| TRM-01 | Must | The terminal is embedded in the main window using Alacritty's Rust terminal engine (`alacritty_terminal` via `iced_term`). It doesn't require the Alacritty app or open another window. | Manual: select a worktree; no new window appears. | Implemented |
-| TRM-02 | Must | Selecting an available worktree immediately starts connecting its terminal. Selecting it again while it's connecting doesn't start a second connection. | `selecting_a_worktree_connects_its_terminal_and_looks_up_its_pr` | Implemented |
-| TRM-03 | Must | Each worktree maps to one tmux session (`new-session -A`: create or attach). The session name is derived from the repository's common Git dir and the canonical worktree path, not the branch or the anchor, so renaming a branch keeps the session. | `reuses_name_by_repository_and_worktree_not_branch_or_anchor` | Implemented |
-| TRM-04 | Must | Session names are short: `wt-` followed by 10 hex digits. Sessions created under the older 32-hex name are renamed in place without killing them. If the short name is already taken, the legacy session keeps its name. | `reuses_name_by_repository_and_worktree_not_branch_or_anchor`, `session_names_stay_stable_so_running_sessions_are_not_orphaned`, `migrates_tmux_session_in_place_and_preserves_a_conflicting_session` | Implemented |
-| TRM-05 | Must | All app sessions live on a dedicated tmux socket (`-L worktree-browser`), isolated from the user's default tmux server. | `isolates_sessions_without_overriding_home_config_and_passes_a_literal_cwd` | Implemented |
-| TRM-06 | Must | New panes default to `/bin/zsh` (unless the user's tmux config chooses otherwise). The first pane starts in the worktree directory, passed literally (no shell or tmux format expansion). | `isolates_sessions_without_overriding_home_config_and_passes_a_literal_cwd` (settings); Manual: `echo $0` in a new pane shows zsh. tmux reads `SHELL` only when its server starts. | Implemented |
-| TRM-07 | Must | Switching worktrees, **Detach**, collapsing the sidebar, or quitting the app never stops the shell: switching keeps the terminal warm (TRM-16), and Detach or quitting ends only the terminal's tmux client. Reconnecting resumes the same shell, unless the idle cleanup (TRM-22) closed it. | `collapsing_sidebar_keeps_the_selected_worktree_and_connection`, `selecting_a_worktree_connects_its_terminal_and_looks_up_its_pr`, `leaving_a_worktree_keeps_its_terminal_warm_and_returning_shows_it_at_once`; Manual: export a variable, switch away and back, restart the app, check it's still set. | Implemented |
-| TRM-08 | Must | A connection result for a worktree that is no longer selected is ignored. A launch warm-up result (TRM-27) for a worktree that was opened or warmed meanwhile is dropped. | `switching_worktrees_ignores_a_stale_connection_result`, `launch_warms_the_most_recently_attached_sessions_once` | Implemented |
-| TRM-09 | Must | Header status shows **Connecting…**, **Attached**, **Detached** or **Could not connect**, with the matching action (Cancel, Detach, Connect/Reconnect, Retry). | Manual (rendering); state transitions covered by `selecting_a_worktree_connects_its_terminal_and_looks_up_its_pr`. | Implemented |
-| TRM-10 | Must | tmux is found on `PATH` or in common Homebrew/MacPorts locations, by the shared tool lookup (NFR-10). `WORKTREE_BROWSER_TMUX` overrides it but must be an absolute path to an executable. A missing tmux shows install guidance. | `rejects_missing_or_relative_tmux_override` | Implemented |
-| TRM-11 | Must | Unavailable worktrees never start a terminal. | `unavailable_worktrees_never_start_a_terminal` | Implemented |
-| TRM-12 | Should | The terminal redraws correctly on resize and tmux pane splits. `⌘C`/`⌘V` copy and paste, and `Ctrl+C` interrupts. | Manual | Implemented |
-| TRM-13 | Must | Mouse wheels and trackpads scroll in the same direction; backing-pixel deltas are normalized on Retina. When tmux requests mouse reporting, wheel events go to the pane under the pointer. Shift-scroll uses local terminal history instead. | `trackpad_and_mouse_wheel_agree_on_scroll_direction`, `retina_trackpad_deltas_accumulate_and_reverse_without_jumping`, `wheel_prioritizes_tmux_mouse_mode_over_alternate_screen`, `wheel_reports_direction_and_pointer_cell_to_tmux` (vendored `iced_term` tests). Manual: enable tmux mouse mode, print several pages of numbered lines, and scroll up/down over both sides of a split. | Implemented |
-| TRM-14 | Should | The sidebar shows, on the right of each worktree row, whether its tmux session is running (muted ring), has new output since the user last looked (cyan dot), or rang the bell in a window nobody has viewed since (yellow bell, for example an agent finished or needs input). The row tooltip says which. Output from before the app first saw a session isn't news. Selecting or attaching to the worktree clears its unseen state, and the session the terminal is showing never shows as unseen. Sessions are matched to worktrees by the existing `wt-` naming (short or legacy name). tmux doesn't flag a bell in the window an attached client shows, so a warm terminal (TRM-16) that hears its session's bell badges the row itself until the user views it. | `session_badges_show_live_output_and_bells_and_clear_when_selected`, `a_bell_in_a_warm_terminal_badges_its_worktree_until_viewed`, `a_hidden_terminal_hears_its_sessions_bell_that_tmux_does_not_flag`, `reports_live_sessions_and_bells_by_worktree_from_a_private_server`, `parses_window_output_bells_and_last_attach_into_one_entry_per_session`; Manual: run `sleep 3; printf '\a'` in one worktree, switch to another, and see the bell appear on the first row within a few seconds. | Implemented |
-| TRM-15 | Must | Session badges come from one read-only `tmux -L worktree-browser list-windows -a` call every 3 seconds, off the UI thread, with one poll in flight at a time. It never kills sessions or changes options. A missing tmux or a server that isn't running shows no badges and no error notice. | `reports_live_sessions_and_bells_by_worktree_from_a_private_server` (a stopped server is quiet), `session_badges_show_live_output_and_bells_and_clear_when_selected` | Implemented |
-| TRM-16 | Should | Leaving a worktree (another worktree, the project overview, a managed or unavailable worktree) keeps its terminal warm: hidden, with its tmux client still attached. Selecting that worktree again shows the same terminal at once, with no new client, no redraw and no **Connecting…** state. Up to 6 warm terminals are kept besides the one on screen; past that, the least recently viewed one is closed (its client ends, the session keeps running). Warm terminals keep reading their output, follow the window's scale, and are closed when their worktree is no longer listed or available or its project is removed. A worktree with no warm terminal connects as usual (TRM-02). **Detach** closes only the terminal on screen. | `leaving_a_worktree_keeps_its_terminal_warm_and_returning_shows_it_at_once`, `the_least_recently_viewed_warm_terminal_closes_first`, `warm_terminals_close_when_their_worktree_or_project_goes_away`, `selecting_an_unavailable_worktree_shows_no_terminal`; Manual: in `cargo run --locked`, open two worktrees, then switch between them quickly and confirm the terminal swaps with no "Opening tmux" pane or tmux redraw. | Implemented |
-| TRM-17 | Must | Dropping images, files or folders into the browser window pastes their paths into the attached terminal. Paths are shell-quoted when necessary and separated by spaces. The drop sends no Return and does not change the clipboard. Drops are ignored without a live terminal, during a session switch, or while a dialog or name editor is active. | `only_completed_unhandled_file_drops_request_a_paste`, `dropped_paths_are_separated_and_quoted_for_the_shell`, `dropped_paths_never_send_control_keystrokes`, `dropped_paths_preserve_non_utf8_bytes`; **Manual:** in an attached shell, type `ls -- ` then drop two Finder items, including one with a space in its name. Check that the paths appear and nothing runs until you press Return. Repeat while detached to verify nothing is pasted when reconnecting. | Implemented |
-| TRM-18 | Should | When the terminal's tmux client exits unsuccessfully, the notice bar says so: its exit code, or the signal that stopped it. A clean exit (the session's last shell exited) shows no error. | `a_clean_client_exit_is_not_reported_as_a_failure`, `a_failed_client_exit_reports_its_exit_code`, `a_client_killed_by_a_signal_reports_the_signal`. | Implemented |
-| TRM-19 | Must | Heavy terminal output never freezes the app, even while the UI thread is busy or paused (macOS live resize, title-bar zoom, scrolling). The terminal's PTY thread hands events to the UI without ever waiting for it, because it holds the terminal lock while it does; repeated redraw requests collapse into one. | `pty_events_never_block_when_the_ui_is_not_draining`, `queued_redraws_collapse_to_one_until_the_ui_takes_it` (vendored `iced_term` tests); Manual: run three busy agents (for example Pi) in tmux splits, then drag-resize the window, double-click the title bar to zoom, and scroll; the app stays responsive. | Implemented |
-| TRM-20 | Should | ⌘-clicking a URL in the terminal opens it without the punctuation around it, as Alacritty does: an unbalanced closing `)` or `]` (a link written as `(https://…)` or `[text](https://…)`) and a trailing `.`, `,`, `:`, `;`, `?`, `!` or `'` are left out. Parentheses that belong to the URL, as in `…/wiki/Rust_(language)`, are kept. | `links_in_parentheses_open_without_the_closing_parenthesis`, `links_keep_balanced_parentheses_and_drop_trailing_punctuation`, `clicking_the_trimmed_parenthesis_opens_nothing` (vendored `iced_term` tests); Manual: hold ⌘ over a parenthesized link; the underline stops before the `)`. | Implemented |
-| TRM-21 | Must | When tmux (or a program in it) requests mouse reporting, a left-button drag reaches it whole: the press at the cell it lands on, motion once per cell in button-event mode (1002, which tmux uses for `mouse on`) as well as any-motion mode (1003), and the release, even when the button is let go outside the terminal. So dragging a pane border resizes it and dragging over text selects it in tmux. Shift-drag selects locally instead, as in Alacritty, for `⌘C`. | `tmux_receives_the_whole_drag_in_button_event_mode`, `a_click_in_mouse_mode_reports_the_cell_it_lands_on`, `shift_drag_selects_locally_even_when_tmux_has_the_mouse` (vendored `iced_term` tests). Manual: with `set -g mouse on`, split a window, drag the border between panes, then drag over text in a pane; release one drag over the sidebar and check that tmux isn't left mid-drag. | Implemented |
-| TRM-22 | Must | The app cleans up idle tmux sessions in the background at startup and then hourly, one sweep at a time. A session closes after **1 day** without a key press or attach (`#{session_activity}`) if no bookmarked project lists its worktree (an orphan), or after **7 days** otherwise. Program output doesn't count as activity, and busy panes (`node`, `nvim`, …) close like idle shells. | `orphans_close_after_a_day_and_live_sessions_after_a_week`, `sweep_closes_idle_sessions_logs_them_and_keeps_recent_and_foreign_ones`, `session_cleanup_runs_in_the_background_one_sweep_at_a_time` | Implemented |
-| TRM-23 | Must | Cleanup never closes a session with a client attached (checked atomically inside tmux with `if-shell -F`), or a session whose name the app didn't generate (`wt-` plus 10 or 32 lowercase hex digits). | `cleanup_never_touches_attached_or_foreign_sessions`, `sweep_closes_idle_sessions_logs_them_and_keeps_recent_and_foreign_ones` | Implemented |
-| TRM-24 | Must | Cleanup fails safe. If any bookmarked project can't be read from Git, no session counts as an orphan, so all get the 7-day limit. If the bookmark store failed to load, or the closed-session log can't be read, nothing is closed. | `unreadable_projects_give_every_session_the_longer_limit`, `session_cleanup_runs_in_the_background_one_sweep_at_a_time` | Implemented |
-| TRM-25 | Must | Each closed session is recorded in `closed-sessions.json` next to `projects.json`, with when and why. When the user next opens that worktree and a new session starts, the notice bar says the previous session was closed automatically, when, and why. The notice appears once. Entries nobody reopens are dropped after 90 days. | `reopening_a_closed_session_explains_it_once`, `notices_say_when_and_why_a_session_was_closed`, `opening_a_closed_session_shows_why_it_was_closed`; Manual: after a sweep closes a session (or with a hand-written log entry for a worktree that has no session), open that worktree and check the notice. | Implemented |
-| TRM-26 | Must | `⌘V` pastes the clipboard as a paste, not as typed keys. When the program in the focused pane has turned on bracketed paste (mode 2004, which tmux passes through), the text is wrapped in `ESC [200~` … `ESC [201~` so the program can take it in one piece (a TUI agent collapses it to a placeholder instead of re-rendering per character); ESC and `Ctrl+C` bytes are removed from it so pasted content can't end the paste early. Otherwise line breaks are sent as Return (`\r`). File drops (TRM-17) are encoded the same way. | `command_v_pastes_the_clipboard_instead_of_typing_it`, `pastes_arrive_bracketed_when_the_program_asks_for_bracketed_paste`, `bracketed_pastes_keep_line_breaks_inside_one_paste`, `pasted_text_cannot_end_a_bracketed_paste_early`, `unbracketed_pastes_send_line_breaks_as_return`; **Manual:** in an attached terminal, start Pi (or `zsh`) and `⌘V` a few hundred lines. Check it appears at once as one paste (Pi shows a pasted-lines placeholder) and nothing runs until you press Return. | Implemented |
-| TRM-27 | Should | Once per launch, after every project's worktrees are listed and a terminal has been laid out, the app warms terminals (TRM-16) for the worktrees whose running tmux sessions a client attached to most recently (`#{session_last_attached}`, read by the session poll, TRM-15), newest first, up to the pool's size, so the worktrees used in the last run open at once. It skips the selected worktree, managed and unavailable worktrees, and sessions no client ever attached to. It never creates a session: one that ended meanwhile is left to a normal connection, which explains it (TRM-25). Failures are silent. Like any attached client, a warm terminal keeps the idle cleanup (TRM-23) from closing its session. | `launch_warms_the_most_recently_attached_sessions_once`, `parses_window_output_bells_and_last_attach_into_one_entry_per_session`; Manual: open three worktrees, quit and relaunch, open one, wait a few seconds, then switch to the others and confirm they show at once. | Implemented |
+## tmux sessions
+
+- Each worktree has one tmux session, created or resumed when its terminal connects.
+- The session belongs to the repository and worktree path, not the branch, so renaming a branch keeps the session.
+- Session names are short and stable. A change to how they are derived migrates running sessions in place, never kills them.
+- All sessions live on the app's own tmux server (`tmux -L worktree-browser`), apart from the user's default one.
+- New panes default to `zsh`, unless the user's tmux config chooses another shell. The first pane starts in the worktree folder.
+- Switching worktrees, **Detach**, hiding the sidebar or quitting never stops the shell. Reconnecting resumes it.
+- tmux is found on `PATH` or in the usual Homebrew and MacPorts folders. A missing tmux shows install guidance.
+
+## Warm terminals
+
+- Leaving a worktree keeps its terminal hidden and attached, so coming back shows it at once with no reconnect or redraw.
+- Up to 6 are kept besides the one on screen. Past that, the least recently viewed one is closed; its session keeps running.
+- At launch, the app warms the worktrees whose sessions were attached most recently. It never creates a session to do so.
+- **Detach** closes only the terminal on screen.
+
+## Session badges
+
+- Each worktree row shows whether its session is running, has new output since the user last looked, or rang the bell (for example, an agent finished or needs input).
+- Selecting the worktree clears its badge, and the session on screen never shows as unseen.
+- Badges come from a read-only tmux query every few seconds. A missing tmux or a stopped server shows no badges and no error.
+
+## Idle session cleanup
+
+- At launch and then hourly, the app closes tmux sessions nobody has typed in or attached to: after **1 day** if no bookmarked project lists the worktree, otherwise after **7 days**.
+- Program output doesn't count as use, and a session with a program running closes like an idle shell.
+- A session with a client attached is never closed, nor is one the app didn't create.
+- Cleanup fails safe: if a project can't be read from Git, every session gets the longer limit; if the bookmarks or the cleanup log can't be read, nothing is closed.
+- Each closed session is logged in `closed-sessions.json`. Reopening that worktree says once, in the notice bar, when and why its previous session was closed.
+
+## Keyboard, mouse and paste
+
+- `⌘C` and `⌘V` copy and paste, and `Ctrl+C` interrupts.
+- `⌘V` arrives as one paste, not typed keys, so a program that supports bracketed paste takes it in one piece. Pasted text can't end the paste early.
+- Mouse wheels and trackpads scroll the same way. When tmux has the mouse, the wheel goes to the pane under the pointer; Shift-scroll uses the terminal's own history.
+- When tmux has the mouse, a drag reaches it whole, so pane borders resize and text selects in tmux. Shift-drag selects locally for `⌘C`.
+- ⌘-clicking a URL opens it without the punctuation around it, as Alacritty does.
+- Dropping files or folders on the window pastes their shell-quoted paths into the attached terminal. It sends no Return and leaves the clipboard alone.
+
+## Manual checks
+
+- Select a worktree: no new window appears, and `echo $0` in a new pane shows zsh.
+- Export a variable, switch away and back, restart the app, and check it is still set.
+- Resize the window and split tmux panes: the terminal redraws correctly.
+- Open two worktrees and switch between them quickly: the terminal swaps with no "Opening tmux" pane or tmux redraw.
+- Open three worktrees, quit and relaunch, open one, wait a few seconds, then switch to the others: they show at once.
+- Run `sleep 3; printf '\a'` in one worktree and switch to another: the bell appears on the first row within a few seconds.
+- With `set -g mouse on`, print several pages of lines and scroll over both sides of a split. Drag the border between panes, then drag over text. Release one drag over the sidebar and check tmux isn't left mid-drag.
+- Hold ⌘ over a link in parentheses: the underline stops before the `)`.
+- Type `ls -- ` and drop two Finder items, one with a space in its name: the paths appear and nothing runs until Return. Repeat while detached: nothing is pasted on reconnect.
+- Start Pi (or `zsh`) and `⌘V` a few hundred lines: it appears at once as one paste and nothing runs until Return.
+- Run three busy agents in tmux splits, then drag-resize the window, double-click the title bar and scroll: the app stays responsive.
+- After a sweep closes a session (or with a hand-written log entry), open that worktree and read the notice.
 
 ## Out of scope
 
 - Sessions surviving a reboot (tmux servers don't).
-- Multiple simultaneous terminals or tabs per worktree (use tmux windows and panes).
+- Several terminals or tabs per worktree (use tmux windows and panes).
 - Automatically launching a coding agent. The user starts it in the shell.

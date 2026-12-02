@@ -1,4 +1,4 @@
-//! Keystroke-to-pixels latency harness (NFR-11), compiled only with
+//! Keystroke-to-pixels latency harness, compiled only with
 //! `cargo build --features perf`.
 //!
 //! It drives the real app headlessly (see `harness`): a worktree is open with

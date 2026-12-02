@@ -117,7 +117,7 @@ pub struct App {
     warm: Vec<Box<Console>>,
     /// The pane size the terminal was last laid out at, for warm terminals.
     terminal_size: Option<iced::Size>,
-    /// Whether the launch-time warm-up has run (TRM-27).
+    /// Whether the launch-time warm-up has run.
     warmed_at_launch: bool,
     terminal_preferences: Preferences,
     window_scale: f32,

@@ -1,31 +1,44 @@
-# FRD-07 — Look, layout and sidebar behavior
+# Look, layout and sidebar
 
-**Sources:**
-- 2026-11-20T22:08Z: *"dark look interface that is Dracula themed with 3-pixel rounded borders and a semi-glass-like modern macOS feel."*
-- 2026-11-20T22:25Z: *"The heading is a bit too big… Use some iconography to show current status."*
-- 2026-11-20T22:59Z: *"make sidebar more compact, do not wrap branch name"*
-- 2026-11-20T23:09Z and 23:14Z: *"Decrease non-valuable padding as much as possible… provide as much space for work as possible and be minimal and compact"*
-- 2026-11-20T23:41Z: *"if the side-panel is collapsed and you hover over the expand toggle… show the side-panel… z-indexed on top of window contents… When you mouse out it goes away"*
-- 2026-11-22: *"Project names are more distinguishable from worktree name. Icon on left of worktree is the only icon… different icon for main dir, worktree, worktree with pr, pr open, pr close, pr merge… Expand/collapse caret should be larger for project dir"*
-- 2026-11-24: *"remove the worktrees label that appears above the worktrees under the project on the sidebar. It's redundant"*
-- 2026-11-25: *"Make the sidebar resizeable"*
+**Goal:** a compact, dark, native-feeling window that gives the terminal as much room as possible.
 
-| ID | Priority | Requirement | Verification | Status |
-| --- | --- | --- | --- | --- |
-| UI-01 | Must | Dark Dracula theme by default; the palette is user-editable (FRD-09). Panels, buttons and menus have 3-pixel rounded corners. The window is translucent with native macOS blur behind glass-style panels. The blur ends on the window's rounded corners, with no light band outside the curve. | `panels_and_controls_use_three_pixel_dracula_rounding`; Manual: blur visible, and on macOS 26 a screenshot of each bottom window corner shows nothing outside the curve. | Implemented |
-| UI-02 | Must | The sidebar lists projects as expandable rows, each with a large chevron caret and a bold name on a faint header fill. An expanded project shows its worktrees indented directly beneath it, with no "Worktrees" heading. | Manual: projects and worktrees are told apart at a glance at 1120×720 and 820×440. | Implemented |
-| UI-03 | Must | Worktree names never wrap. Hovering a row (or the header title) shows the full name, branch and path in a tooltip. | Manual | Implemented |
-| UI-04 | Must | Each sidebar worktree has exactly one icon, on its left: warning (unavailable; only the selected worktree, see WT-12), house (main checkout), branch (linked worktree with no PR), or the PR state (open, draft, closed, merged). The main checkout keeps the house even when it has a PR. Connection status is shown in the header, not the sidebar. The tmux session badge (TRM-14) sits on the right of the row, not the left. | `sidebar_icon_marks_the_main_checkout_pr_state_and_unavailable_worktrees`; Manual: icon shapes and colors. | Implemented |
-| UI-05 | Must | The worktree header is a single compact row: sidebar toggle (when hidden), title, terminal status/action, PR badge. Worktree actions live only in the sidebar row's **⋮** menu (ACT-04). | Manual: verified with macOS screenshots at default and minimum (820×440) window sizes. | Implemented |
-| UI-06 | Must | The terminal fills its pane with no padding. Window margins and gutters are minimal. | Manual | Implemented |
-| UI-07 | Must | The sidebar can be hidden to give the terminal full width, and restored from the header. Toggling never detaches the terminal or changes the selection. | `collapsing_sidebar_keeps_the_selected_worktree_and_connection` | Implemented |
-| UI-08 | Must | With the sidebar hidden, hovering the show-sidebar toggle reveals the sidebar as an overlay above the workspace. The user can move into it and use it normally. It disappears shortly after the pointer leaves both the toggle and the panel. | `collapsed_sidebar_previews_until_the_pointer_leaves_both_zones` | Implemented |
-| UI-09 | Must | Errors appear in a dismissible notice bar and never crash the app. | `unreadable_bookmarks_disable_adding_projects_and_show_the_error` (notice state); Manual (rendering) | Implemented |
-| UI-10 | Should | The default window is 1120×720, with a minimum of 820×440. | Manual | Implemented |
-| UI-11 | Should | Toolbar buttons are icon-only with tooltips (Add Project, Refresh, Hide sidebar). Unavailable actions are disabled (for example, while a folder picker is open). | `unreadable_bookmarks_disable_adding_projects_and_show_the_error` | Implemented |
-| UI-12 | Must | Expanding or collapsing a project in the sidebar only shows or hides its worktrees. It never changes the selection, detaches the terminal or clears the PR badge. (A project is selected on expand only when nothing is selected yet.) A failed refresh is explained by the tooltip on the project's red `!` (WT-06), since the overview isn't reachable from the sidebar while a worktree is selected. | `expanding_another_project_keeps_the_selected_worktree_terminal_and_pr` | Implemented |
-| UI-13 | Should | On macOS, panels in the window's bottom corners round those corners to the window's own radius less the 4px window margin (16pt on macOS 26 and later, 10pt before), so the two curves run parallel. All other corners stay at 3px. Whatever sits along the bottom edge takes the rounding: the notice bar when shown, otherwise the sidebar and workspace (or Settings). The embedded terminal takes the same corners as the pane it fills, and colored cell runs along its bottom row (such as a tmux status line) are trimmed to the curve rather than squaring it off. On other platforms every corner keeps the 3px rounding. | `panels_in_the_bottom_window_corners_run_parallel_to_the_window_curve`, `macos_26_and_later_windows_have_wider_corners_than_earlier_releases`, `cell_runs_in_a_rounded_corner_follow_its_curve`, `cell_runs_away_from_rounded_corners_stay_rectangles`; Manual: screenshot the bottom corners at 1120×720 and 820×440 with the sidebar shown, hidden and previewed, in Settings, with a notice, and with a terminal attached whose tmux status line fills the bottom row. | Implemented |
-| UI-14 | Should | The window title names the version, e.g. `Worktree Browser v0.3.1`. A build of any commit other than that version's release tag (`vX.Y.Z`) also names its branch (or `detached`) and short commit SHA, e.g. `Worktree Browser v0.3.1 (feat/foo @ 2be64ec)`. A build without Git shows only the version. | `a_release_build_shows_only_its_version`, `a_development_build_shows_its_branch_and_commit`, `a_build_without_git_shows_only_its_version`; Manual: the title bar of `cargo run` on a branch, and of the installed release. | Implemented |
-| UI-15 | Should | The sidebar's project list scrolls with the mouse wheel and trackpad but draws no scrollbar, so nothing overlaps the row **⋮** menus or session badges on the right edge. | Manual: bookmark enough projects to overflow the sidebar at 820×440, scroll it, and hover a worktree row: its **⋮** button is fully visible with no scrollbar beside it. | Implemented |
-| UI-16 | Should | An expanded project lists at most 10 of its available worktrees (unavailable ones are left out, WT-12), in Git's order, followed by **Show N more**. Clicking it lists them all and the row becomes **Show fewer**. The selected worktree is always listed, even when it comes after the first 10. The choice lasts until the app quits; it isn't saved. | `long_worktree_lists_show_ten_until_the_user_shows_them_all`; Manual: in a project with more than 10 worktrees, check the row's count, expand and collapse it at 1120×720 and 820×440. | Implemented |
-| UI-17 | Should | Dragging the gutter between the sidebar and the workspace resizes the sidebar (160–480 px, default 202 px) with a horizontal-resize cursor. Double-clicking the gutter restores the default. The width is kept for the session while the sidebar is hidden and shown, and the collapsed overlay uses the same width. | `dragging_the_sidebar_edge_resizes_it_within_limits`; Manual: drag the gutter at default and minimum window sizes and check labels truncate without wrapping. | Implemented |
+## Look
+
+- Dark Dracula theme by default; the palette is user-editable (see [Settings and theme](FRD-09-settings.md)).
+- The window is translucent, with native macOS blur behind glass-style panels with slightly rounded corners.
+- Panels in the window's bottom corners follow the window's own corner curve, and so does the terminal's bottom row.
+- The terminal fills its pane. Margins and gutters are minimal.
+- The window title names the version. A build that isn't a tagged release also names its branch and commit.
+
+## Sidebar
+
+- Projects are expandable rows with a bold name. An expanded project lists its worktrees indented beneath it.
+- Worktree names never wrap. Hovering a row, or the header title, shows the full name, branch and path.
+- Each worktree has one icon on its left: main checkout, linked worktree, its PR state, or a warning when unavailable. The session or agent badge sits on the right.
+- Expanding or collapsing a project only shows or hides its worktrees. It never changes the selection, the terminal or the PR badge.
+- An expanded project lists at most 10 worktrees, then **Show N more**. The selected worktree is always listed.
+- The project list scrolls without drawing a scrollbar, so nothing overlaps the row menus and badges.
+- Toolbar buttons are icons with tooltips, and are disabled when their action isn't available.
+
+## Hiding and resizing the sidebar
+
+- The sidebar can be hidden to give the terminal the full width, and restored from the header. Toggling never detaches the terminal or changes the selection.
+- With the sidebar hidden, hovering its toggle shows it as an overlay that can be used normally. It goes away shortly after the pointer leaves.
+- Dragging the gutter between the sidebar and the workspace resizes the sidebar within limits. Double-clicking the gutter restores the default width.
+
+## Header and notices
+
+- The worktree header is one compact row: sidebar toggle (when hidden), title, terminal status and action, PR badge.
+- Errors appear in a dismissible notice bar and never crash the app.
+
+## Manual checks
+
+Check these at the default and minimum window sizes (`src/main.rs`).
+
+- Blur is visible behind the panels, and a screenshot of each bottom window corner shows nothing outside the curve. Repeat with the sidebar shown, hidden and previewed, in Settings, with a notice, and with a tmux status line filling the terminal's bottom row.
+- Projects and worktrees are told apart at a glance, and long names truncate instead of wrapping.
+- Each kind of worktree shows the right icon shape and color.
+- Bookmark enough projects to overflow the sidebar, scroll it, and hover a worktree row: its **⋮** button is fully visible with no scrollbar beside it.
+- In a project with more than 10 worktrees, check the **Show N more** count, then expand and collapse it.
+- Drag the sidebar gutter and check the resize cursor and that labels truncate.
+- Read the title bar of `cargo run` on a branch, and of the installed release.
