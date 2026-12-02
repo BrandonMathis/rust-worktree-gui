@@ -1,4 +1,4 @@
-# Keystroke latency (NFR-11) on pull requests that change the app: how long a
+# Keystroke latency on pull requests that change the app: how long a
 # key press typed into the embedded terminal takes to change the pixels on
 # screen, for the PR against its base branch.
 #

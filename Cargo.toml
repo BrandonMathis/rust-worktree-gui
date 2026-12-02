@@ -30,7 +30,7 @@ raw-window-handle = "0.6"
 
 # The vendored iced_term is a workspace member, and a default member, so plain
 # `cargo test`, `cargo clippy` and `cargo llvm-cov` also run its tests (including
-# the NFR-08 performance tests) and lints. `[patch]` swaps it in for crates.io.
+# its terminal performance tests) and lints. `[patch]` swaps it in for crates.io.
 [workspace]
 members = [".", "vendor/iced_term"]
 default-members = [".", "vendor/iced_term"]

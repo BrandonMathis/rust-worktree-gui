@@ -80,7 +80,7 @@ impl Console {
 
     /// True once if the session rang the bell since the last call. tmux
     /// passes a bell on to its attached clients, but doesn't flag it for the
-    /// sidebar badge while one is attached (TRM-14), so a hidden terminal
+    /// sidebar badge while one is attached, so a hidden terminal
     /// reports it instead.
     pub fn take_bell(&mut self) -> bool {
         std::mem::take(&mut self.bell)
@@ -110,10 +110,10 @@ impl Console {
     }
 
     /// The terminal, rounded to the `radius` of the pane it fills, so its
-    /// background doesn't square off a rounded window corner (UI-13).
+    /// background doesn't square off a rounded window corner.
     pub fn view(&self, radius: iced::border::Radius) -> Element<'_, Event> {
         // A small inset in the terminal's own background color keeps glyphs
-        // (wide emoji especially) off the pane's edge (UI-06). The user's
+        // (wide emoji especially) off the pane's edge. The user's
         // Alacritty `window.padding` still doesn't apply.
         TerminalView::show_rounded(&self.widget, self.scale, radius, TERMINAL_INSET)
     }

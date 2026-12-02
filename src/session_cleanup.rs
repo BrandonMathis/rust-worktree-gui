@@ -1,4 +1,4 @@
-//! Closes tmux sessions nobody has used in a while, and remembers why (TRM-22 to TRM-25).
+//! Closes tmux sessions nobody has used in a while, and remembers why.
 //!
 //! The sweep runs off the UI thread at startup and then hourly. Every session it closes
 //! is written to a small log, so that when the user opens that worktree again the app can

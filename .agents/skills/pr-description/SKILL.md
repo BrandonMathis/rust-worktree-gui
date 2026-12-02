@@ -40,9 +40,8 @@ Then any attribution footer the environment requires (for example the
 
 - Lead with behavior a user or reviewer would notice: what the app now does,
   what it no longer does, and what changed in CI, dependencies or the build.
-- Name the requirement IDs a change touches (`WT-06`, `SET-03`) when the change
-  adds or alters behavior in `docs/frd/`. Give the ID and the behavior, not the
-  edit to the doc.
+- When the change adds or alters behavior described in `docs/frd/`, give the
+  behavior, not the edit to the doc.
 - Mention a structural change (a module split, a new shared helper) in one
   bullet when a reviewer needs it to read the diff. Don't list files.
 - Call out anything with lasting effects on the user's machine: changed paths
@@ -71,7 +70,7 @@ in a short form:
 - Verification steps, a "Test plan" or "How to test" section, or checklists
   of commands run (`cargo fmt`, `clippy`, `cargo test`, "63 passed").
 - Notes about tests: lists of test names added, "added tests for X", or
-  coverage numbers. The tests are in the diff and the FRD cites them.
+  coverage numbers. The tests are in the diff.
 - CI or lint status, and what you couldn't run locally.
 - File-by-file change lists, and line counts.
 - Explanations of Rust or iced patterns used. Those belong in code comments
@@ -87,9 +86,9 @@ in a short form:
 ## What changed
 
 - A failed refresh keeps the last good worktree list instead of replacing it
-  with the error, so the selection and the terminal stay put (WT-06).
+  with the error, so the selection and the terminal stay put.
 - Expanding a project in the sidebar only toggles the row. It no longer
-  selects the project, unless nothing is selected yet (UI-12).
+  selects the project, unless nothing is selected yet.
 
 ## Why
 

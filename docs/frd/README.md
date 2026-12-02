@@ -1,43 +1,30 @@
-# Worktree Browser — Functional Requirements (FRD)
+# Worktree Browser — what the app does
 
-These documents define what Worktree Browser must do. They were derived from the Pi coding sessions that built the prototype (`~/.pi/agent/sessions/--Users-brandonmathis-Dev-rust-worktree-gui--/`, 2026-11-20), cross-checked against the code, `PLAN.md` and `README.md`.
+One short page per area. Each page says what that part of the app is for, how it behaves at the level a user would describe it, what has to be checked by hand, and what is deliberately left out.
 
-## Documents
+- [Project bookmarks](FRD-01-projects.md)
+- [Worktree discovery and creation](FRD-02-worktrees.md)
+- [Embedded terminal and tmux sessions](FRD-03-terminal-sessions.md)
+- [Alacritty and tmux configuration](FRD-04-terminal-preferences.md)
+- [Row menu actions and rename](FRD-05-actions-and-rename.md)
+- [Pull request badges](FRD-06-pull-requests.md)
+- [Look, layout and sidebar](FRD-07-interface.md)
+- [Platform, safety and performance](FRD-08-constraints.md)
+- [Settings and theme](FRD-09-settings.md)
+- [Managed worktrees](FRD-10-managed-worktrees.md) (Claude, Codex and Pi agents)
 
-| Doc | Area | IDs |
-| --- | --- | --- |
-| [FRD-01](FRD-01-projects.md) | Project bookmarks | `PRJ-*` |
-| [FRD-02](FRD-02-worktrees.md) | Worktree discovery (Git as source of truth) | `WT-*` |
-| [FRD-03](FRD-03-terminal-sessions.md) | Embedded terminal and tmux sessions | `TRM-*` |
-| [FRD-04](FRD-04-terminal-preferences.md) | Alacritty and tmux configuration parity | `CFG-*` |
-| [FRD-05](FRD-05-actions-and-rename.md) | Actions menu, row menu, rename | `ACT-*` |
-| [FRD-06](FRD-06-pull-requests.md) | Pull request detection | `PR-*` |
-| [FRD-07](FRD-07-interface.md) | Look, layout and sidebar behavior | `UI-*` |
-| [FRD-08](FRD-08-constraints.md) | Constraints and non-functional requirements | `NFR-*` |
-| [FRD-09](FRD-09-settings.md) | Settings and theme | `SET-*` |
-| [FRD-10](FRD-10-managed-worktrees.md) | Managed worktrees (Claude, Codex and Pi agents) | `MGD-*` |
+## Where the detail lives
 
-## Conventions
+- **Tests are the detailed spec.** Edge cases, limits, timings and failure handling are pinned by tests named as behavior sentences, such as `unavailable_worktrees_never_start_a_terminal`. List them with `cargo test --locked -- --list`.
+- **Module doc comments** (`//!`) say how each part works and why.
+- **Rules the app must never break** (what it may read, change or destroy) are in [AGENTS.md](../../AGENTS.md) under "Rules", and only there.
+- **Why a change was made** is in its pull request.
 
-- **Priority:** *Must* = required for the prototype to be considered working. *Should* = expected, but the app is usable without it. *Won't (yet)* = explicitly deferred.
-- **Source:** the session turn (UTC timestamp) where the requirement was requested or decided.
-- **Verification:** an automated test name (run with `cargo test --locked <name>`), or **Manual** with the check to perform. Manual items are GUI rendering or OS integration that unit tests can't observe.
-- **Status:** *Implemented*, *Partial* or *Not implemented*.
+## Editing these pages
 
-## Traceability
+These pages used to be tables with a numbered row, test names and a status for every requirement. Nearly every pull request edited them, and two branches that each added "the next row" conflicted. So:
 
-Each FRD document is the source of truth for its requirements. Every row names the test that verifies it, or is marked **Manual** with the check to perform. Manual items are GUI rendering or OS integration that unit tests can't observe. The tests cover every requirement whose behavior lives in the state machine, Git or tmux integration, config parsing, or validation.
-
-This index deliberately has no per-area requirement counts. Keeping totals here meant every feature branch edited the same lines, which caused merge conflicts. To count, look at the FRD tables directly.
-
-## How to verify
-
-```sh
-cargo fmt --all --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked   # includes the vendored iced_term tests
-cargo test --locked --features perf perf::   # the latency harness (NFR-11)
-ruby scripts/test/latency_test.rb            # the latency comparison rules (NFR-11)
-```
-
-Tests that need tmux (`migrates_tmux_session_in_place_and_preserves_a_conflicting_session`) skip themselves when tmux isn't installed. They use a private socket and never touch the user's `worktree-browser` server.
+- Write at feature level. Add or change a bullet when a feature, workflow or safety rule changes, not for an edge case, a timing, a flag or visual polish.
+- One bullet per line, under the heading it belongs to. Add a new bullet where it fits, not at the end of the page.
+- No requirement IDs, numbering, priorities, status, test names, counts or quoted requests. Refer to a behavior by describing it or linking its page.
+- Anything a unit test can't observe (rendering, macOS integration) goes under the page's **Manual checks**, as the steps to perform.

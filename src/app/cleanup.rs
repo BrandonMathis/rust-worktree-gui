@@ -1,4 +1,4 @@
-//! Schedules the idle tmux session cleanup (TRM-22 to TRM-25). The policy and
+//! Schedules the idle tmux session cleanup. The policy and
 //! the tmux calls live in `crate::session_cleanup`; this file only decides
 //! when a sweep runs and makes sure two never overlap.
 
@@ -22,7 +22,7 @@ impl App {
     /// running.
     pub(super) fn sweep_sessions(&mut self) -> Task<Message> {
         // Without the bookmark store the app knows no projects, so every
-        // session would look orphaned. Skip cleanup entirely (TRM-24).
+        // session would look orphaned. Skip cleanup entirely.
         let Some(log) = self.store.as_ref().map(Store::closed_sessions_path) else {
             return Task::none();
         };

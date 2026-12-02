@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# Keystroke latency check (NFR-11): how long a key press takes to change the
+# Keystroke latency check: how long a key press takes to change the
 # pixels on screen, for this checkout ("head") against a base revision.
 #
 # The measuring is done by the app itself, built with `--features perf`

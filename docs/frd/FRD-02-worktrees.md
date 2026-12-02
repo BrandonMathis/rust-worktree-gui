@@ -1,28 +1,45 @@
-# FRD-02 — Worktree discovery
+# Worktree discovery and creation
 
 **Goal:** Git alone defines which worktrees a project has and where they live.
 
-**Source:** initial request (2026-11-20T21:47Z): *"Currently we use a Pi extension for managing worktrees, so we don't want to necessarily rely on that. If we could just use Git only, that would be preferable."*
+## Reading worktrees
 
-| ID | Priority | Requirement | Verification | Status |
-| --- | --- | --- | --- | --- |
-| WT-01 | Must | Worktrees are read from `git worktree list --porcelain -z`, run from the project's anchor checkout with Git environment overrides (`GIT_DIR` etc.) removed. No Pi extension or other metadata is consulted. | `checkout_subdirectory_and_linked_checkout_share_repository_identity` | Implemented |
-| WT-02 | Must | Paths with spaces, newlines and non-UTF-8 bytes are preserved exactly. Malformed or truncated Git output is rejected rather than half-parsed. | `preserves_paths_and_parses_flags`, `rejects_truncated_or_malformed_output` | Implemented |
-| WT-03 | Must | Each worktree shows its branch name, `Detached HEAD`, or `Bare repository`. | `preserves_paths_and_parses_flags`, `refresh_finds_external_additions_and_missing_directories` | Implemented |
-| WT-04 | Must | A worktree whose directory is missing, that Git marks prunable, or that is bare is **unavailable**. It can't open a terminal, and the sidebar leaves it out (WT-12) unless it is the selected worktree. | `refresh_finds_external_additions_and_missing_directories`, `unavailable_worktrees_never_start_a_terminal`, `unavailable_worktrees_leave_the_sidebar_for_a_list_in_the_project_menu` | Implemented |
-| WT-05 | Must | **Refresh** (and startup, adding a project, and the automatic refreshes in WT-09 and WT-10) re-reads Git. Worktrees added or pruned outside the app appear or disappear. The app never prunes or deletes anything itself. | `refresh_finds_external_additions_and_missing_directories` | Implemented |
-| WT-06 | Must | If the selected worktree disappears from Git, the selection falls back to the project overview and the terminal detaches. If its directory merely becomes unavailable, the row stays selected and the terminal detaches. A *failed* refresh (Git error, anchor gone) keeps the last good worktree list, the selection, the terminal and the PR badges. The project row shows a red `!` whose tooltip gives the Git error and suggests Refresh or Replace Anchor (the project overview shows it too). | `refresh_detaches_or_clears_a_selection_that_changed_outside_the_app`, `failed_refresh_keeps_the_selection_terminal_and_pr_badges`; Manual: delete a bookmarked project's anchor folder while a worktree of another project is selected, focus the window, and hover the `!` on that project. | Implemented |
-| WT-07 | Must | Only one refresh per project runs at a time. Results from a refresh started before **Replace Anchor** are discarded. | `stale_refresh_results_are_ignored_after_replacing_the_anchor` | Implemented |
-| WT-08 | Must | The anchor is re-validated on each refresh. If its path now belongs to a different repository, refresh fails with a message telling the user to replace the anchor. | `missing_anchor_is_an_error_but_a_live_checkout_can_replace_it` | Implemented |
-| WT-09 | Should | When the app window gains focus, every project refreshes automatically. A refresh already in flight is not repeated. | `window_focus_refreshes_every_project_automatically` | Implemented |
-| WT-10 | Should | While the app runs, it checks each repository's Git metadata (`HEAD`, `refs/heads`, `packed-refs`, `worktrees/*/{HEAD,gitdir,locked}` and whether each linked checkout still exists) with `stat` every 2 seconds, off the UI thread. A change refreshes that project, so a worktree added, removed, moved or switched from the embedded terminal appears without clicking Refresh. Only one check runs at a time, and stale results are ignored. Nothing about the inventory is cached: Git is re-read on every change. | `fingerprint_changes_when_worktrees_or_branches_change_outside_the_app`, `changed_git_metadata_starts_an_automatic_refresh` | Implemented |
-| WT-11 | Should | Automatic refreshes keep the PR badges of worktrees whose branch didn't change, and run the project's one `gh pr list` only when a worktree is new or changed branch since the last answer. A failed or missing `gh` isn't retried automatically. A manual **Refresh**, even one pressed while an automatic refresh runs, lists the project's PRs again. | `automatic_refresh_keeps_pr_badges_and_runs_gh_only_for_changed_branches` | Implemented |
-| WT-12 | Should | The sidebar leaves unavailable worktrees out, except the selected one. A project that has any gets a **N Unavailable Worktrees…** item in its ⋮ menu, which opens a modal listing each one's name, reason and path in a scrollable list. The modal changes nothing: it doesn't select, prune or remove anything. **Close**, Escape or a click outside closes it. | `unavailable_worktrees_leave_the_sidebar_for_a_list_in_the_project_menu`; Manual: delete a linked worktree's folder, check its row disappears, open the list from the project's ⋮ menu, scroll it, and close it with Escape and with a click outside. | Implemented |
-| WT-13 | Must | **New Worktree** (project ⋮ menu) has a **Start from** choice: **New Branch** (the default), **Existing Branch** or **Pull Request**. New Branch creates the named branch at the base ref, resolved in the selected worktree (or the anchor). Every choice runs `git worktree add` without hooks into a destination folder that doesn't exist yet, suggests a folder named `<repo>-<branch>`, and then selects the new worktree. | `creating_a_worktree_uses_the_requested_branch_base_and_destination`, `new_worktree_lists_branches_or_pull_requests_once_and_checks_out_the_choice` | Implemented |
-| WT-14 | Should | **Existing Branch** shows a searchable dropdown of local branches no worktree has checked out, then remote-tracking branches that have no local branch of the same name. It reads local refs only (no fetch). A local branch is checked out as it is; a remote branch `origin/x` is checked out as a new local branch `x` that tracks it. The list loads in the background the first time the choice is made, and answers for another project or a closed form are ignored. | `existing_branches_leave_out_checked_out_ones_and_remote_duplicates`, `a_worktree_can_check_out_an_existing_local_or_remote_branch`, `new_worktree_lists_branches_or_pull_requests_once_and_checks_out_the_choice`; Manual: open New Worktree, choose Existing Branch, type part of a branch name and pick it from the filtered list. | Implemented |
-| WT-15 | Should | **Pull Request** shows a searchable dropdown (by number, title or branch) of the repository's open PRs from `gh pr list --state open --limit 200`, run from the anchor without prompting (PR-04). Unlike the badges, a missing or failing `gh` is shown in the form, and choosing **Pull Request** again retries. Only PRs with a valid `https://…/pull/<N>` URL are listed. If a local branch for the PR already exists it is checked out as it is, never reset. Otherwise a PR from this repository fetches its branch from the remote whose URL names the PR's `owner/repo` and checks it out tracking that remote; a fork's PR (or one with no matching remote) fetches `refs/pull/<N>/head` and checks it out as `pr-<N>`. Fetches never prompt for credentials (`GIT_TERMINAL_PROMPT=0`). | `open_pull_requests_list_their_branch_and_repository_for_checkout`, `a_worktree_can_check_out_a_pull_request_from_this_repository_or_a_fork`, `new_worktree_lists_branches_or_pull_requests_once_and_checks_out_the_choice`; Manual: in a GitHub checkout, open New Worktree, choose Pull Request, search for a PR and create its worktree. | Implemented |
+- Worktrees come from `git worktree list`, run in the project's anchor checkout. No Pi extension or other metadata is consulted.
+- Paths with spaces, newlines or non-UTF-8 bytes are kept exactly. Malformed Git output is rejected rather than half-read.
+- Each worktree shows its branch name, `Detached HEAD` or `Bare repository`.
+- A worktree whose folder is missing, that Git marks prunable, or that is bare is **unavailable** and can't open a terminal.
+
+## Refreshing
+
+- Git is re-read at launch, on **Refresh**, when the window gains focus, and when a repository's Git metadata changes on disk. A worktree added, removed or switched outside the app shows up without clicking anything.
+- The app never prunes or deletes a worktree itself.
+- A failed refresh keeps the last good list, the selection, the terminal and the PR badges. The project row shows a red `!` whose tooltip gives the error and what to do.
+- If the selected worktree disappears from Git, the selection falls back to the project overview and its terminal detaches.
+- One refresh per project runs at a time, and an answer from before **Replace Anchor** is discarded.
+- If the anchor path now belongs to another repository, refresh fails and asks for a new anchor.
+
+## Unavailable worktrees
+
+- The sidebar leaves unavailable worktrees out, except the selected one.
+- The project's **⋮** menu lists them in a read-only dialog with each one's name, reason and path.
+
+## New Worktree
+
+- **New Worktree**, in the project's **⋮** menu, creates a worktree in a folder that doesn't exist yet and selects it. Its **Start from** choice is **New Branch** (the default), **Existing Branch** or **Pull Request**.
+- **New Branch** creates the named branch at a base ref.
+- **Existing Branch** offers a searchable list of local branches no worktree has checked out, then remote branches without a local one. It reads local refs only and never fetches.
+- **Pull Request** offers a searchable list of the repository's open PRs from `gh`. It fetches the PR's branch, from the fork if needed, without prompting for credentials. A problem with `gh` is shown in the form.
+- A local branch that already exists is checked out as it is, never reset.
+
+## Manual checks
+
+- Delete a bookmarked project's anchor folder while a worktree of another project is selected, focus the window, and hover the `!` on that project.
+- Delete a linked worktree's folder, check its row disappears, open the list from the project's **⋮** menu, scroll it, and close it with Escape and with a click outside.
+- In **New Worktree**, choose **Existing Branch**, type part of a branch name and pick it from the filtered list.
+- In a GitHub checkout, choose **Pull Request**, search for a PR and create its worktree.
 
 ## Out of scope
 
-- File-system event watchers (FSEvents). WT-10 polls a few metadata files instead, which needs no dependency and isn't flooded with events while Git rewrites its files. A commit on a nested branch (`refs/heads/feature/x`) doesn't trigger a refresh, so the commit hash in the header tooltip can lag until the next refresh.
+- File-system event watchers. The app polls a few Git metadata files instead, so a commit on a nested branch (`feature/x`) doesn't trigger a refresh.
 - Dirty-status scans.
+- Removing or pruning worktrees.

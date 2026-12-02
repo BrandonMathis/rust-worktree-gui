@@ -1429,7 +1429,7 @@ fn unavailable_worktrees_leave_the_sidebar_for_a_list_in_the_project_menu() {
         (vec![root.clone(), linked.clone()], 0)
     );
     assert!(!app.projects[0].sidebar_rows(Some(&root)).collapsible);
-    // A selected worktree stays listed even when it becomes unavailable (WT-06).
+    // A selected worktree stays listed even when it becomes unavailable.
     assert!(sidebar_listing(&app, &missing[1]).0.contains(&missing[1]));
 
     // The project menu counts them; worktree menus don't offer the item.
