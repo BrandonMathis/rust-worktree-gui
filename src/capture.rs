@@ -14,7 +14,8 @@
 //!   screenshot then shows a conversation instead of the empty composer.
 //! - `WORKTREE_BROWSER_CAPTURE_OPEN`: a view to show at startup. Only
 //!   `settings` (the Settings window), `unavailable` (the first project's
-//!   unavailable worktrees) and `earlier-chats` (a managed worktree's New Chat
+//!   unavailable worktrees), `new-worktree` (the first project's New Worktree
+//!   form, choosing an existing branch) and `earlier-chats` (a managed worktree's New Chat
 //!   form, with the `PROMPT` conversation set aside under Earlier chats) exist so far; add a variant here when a
 //!   screenshot state needs another view.
 
@@ -58,6 +59,8 @@ pub enum Open {
     /// After sending the scripted prompt, start a new chat, so the form lists
     /// that conversation under Earlier chats.
     EarlierChats,
+    /// The first project's New Worktree form, starting from an existing branch.
+    NewWorktree,
 }
 
 pub fn open() -> Option<Open> {
@@ -65,6 +68,7 @@ pub fn open() -> Option<Open> {
         "settings" => Some(Open::Settings),
         "unavailable" => Some(Open::Unavailable),
         "earlier-chats" => Some(Open::EarlierChats),
+        "new-worktree" => Some(Open::NewWorktree),
         // The capture script saves stderr next to each PNG, so a typo in a
         // state shows up there instead of as a silently wrong screenshot.
         other => {
