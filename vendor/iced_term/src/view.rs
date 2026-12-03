@@ -1254,7 +1254,12 @@ mod tests {
             corner_radius: Radius::default(),
         };
         let mut state = TerminalViewState::new();
-        state.keyboard_modifiers = Modifiers::COMMAND;
+        let modifiers = if cfg!(target_os = "macos") {
+            Modifiers::COMMAND
+        } else {
+            Modifiers::SHIFT | Modifiers::COMMAND
+        };
+        state.keyboard_modifiers = modifiers;
         let command_v = iced::keyboard::Event::KeyPressed {
             key: Key::Character("v".into()),
             modified_key: Key::Character("v".into()),
@@ -1262,7 +1267,7 @@ mod tests {
                 iced_core::keyboard::key::Code::KeyV,
             ),
             location: iced_core::keyboard::Location::Standard,
-            modifiers: Modifiers::COMMAND,
+            modifiers,
             text: None,
             repeat: false,
         };

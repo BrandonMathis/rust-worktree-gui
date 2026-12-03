@@ -154,6 +154,8 @@ class Fixtures
     commit(repo, "Add a token bucket rate limiter", "src/limits.rs" => LIMITS_RS)
     commit(repo, "Issue signed session tokens", "src/auth/tokens.rs" => TOKENS_RS_V1)
     git(repo, "branch", "release/2.4")
+    # Branches no worktree has checked out, for 10-new-worktree to list.
+    %w[feature/webhooks fix/login-timeout docs/api-reference].each { |branch| git(repo, "branch", branch) }
 
     tokens = File.join(root, "acme-api-session-tokens")
     git(repo, "worktree", "add", "-q", "-b", "feature/session-tokens", tokens)

@@ -1,31 +1,66 @@
-# FRD-10 — Managed worktrees
+# Managed worktrees
 
-**Goal:** A worktree can be handed to a coding agent. Instead of a terminal, its pane is a small agent harness: pick Claude, Codex or Pi, a model and a thinking level, and prompt it.
+**Goal:** a worktree can be handed to a coding agent. Instead of a terminal, its pane is a small agent harness: pick Claude, Codex or Pi, a model and a thinking level, and prompt it.
 
-**Source:** 2026-11-24: *"Create the ability to create a 'managed' work tree. This is not alacrity but a custom ui that I select to prompt in claude, codex, or Pi. The ui is a simplistic coding agent harness. Thinking and tool calls are shown as summary collapsed similar to caldue with brief descriptions of their activity instead of the whole verbose tool call. Upon creating a managed tree, you are presented with an input field in the center of the working panel where alacrity would go. In that panel you can pick harness (name and icon in list), model (of the selected harnesses provided models), thinking level and then submit the prompt. Follow up messages are permitted and are always queued to go in after the harnesses turn is complete. Use proper sdks for each harness for interacting with them in this programmatic way."*
+## Choosing managed or terminal
 
-| ID | Priority | Requirement | Verification | Status |
-| --- | --- | --- | --- | --- |
-| MGD-01 | Must | The **New Worktree** form has an **Open with** choice: **Terminal** (the default) or **Managed Agent**. A managed worktree opens the agent pane as soon as it is created and never starts a tmux session or terminal. Which worktrees are managed is saved with the project's bookmark (`managed_worktrees` in `projects.json`) and survives a restart. | `a_new_managed_worktree_opens_the_agent_prompt_instead_of_a_terminal`, `managed_worktrees_are_saved_with_their_bookmark` | Implemented |
-| MGD-02 | Should | A worktree's sidebar **⋮** menu offers **Use Managed Agent** (for a terminal worktree) or **Use Terminal** (for a managed one). Switching stops nothing: the tmux session and the agent's conversation both keep running, and switching back shows them again. | `a_worktree_switches_between_terminal_and_agent_without_stopping_either`, `row_menu_offers_the_worktree_and_project_actions` | Implemented |
-| MGD-03 | Must | A new managed worktree shows a prompt form in the center of the pane where the terminal would be: a list of the three harnesses (icon and name), a **Model** drop-down with the models that harness offers the signed-in user, a **Thinking** drop-down with the levels the chosen model accepts (plus **Default**, the harness's own choice), a multi-line prompt field and **Send**. Return sends; Shift+Return starts a new line. Picking another harness loads its models and clears the model and level; picking another model clears the level. Each harness's models are loaded once per app run, off the UI thread, and an answer to a superseded request is ignored. | `the_first_prompt_starts_the_chosen_harness_model_and_thinking_level`, `agent_sdks_are_installed_only_when_asked_and_models_load_once_ready`, `listing_models_returns_the_harness_answer_or_its_error`; Manual: the form is centered and usable at 1120×720 and 820×440. | Implemented |
-| MGD-04 | Must | Harnesses are driven through their official SDKs: the Claude Agent SDK, the Codex SDK and the Pi SDK. None has a Rust SDK, so a Node.js sidecar (`agent-bridge/bridge.mjs`) hosts them and the app talks to it in JSON lines over stdin and stdout. Nothing is scraped from a terminal. The worktree is the sidecar's working directory and extra writable folders are arguments, so paths never pass through JSON. Lines that aren't protocol events (a dependency's log output) are skipped. | `a_session_relays_commands_and_events_until_its_commands_close`, `bridge_lines_parse_into_events_and_log_noise_is_skipped`, `commands_serialize_as_tagged_json_lines`, `node --test` in `agent-bridge/` (the per-harness event normalizers); Manual: send one prompt with each harness and watch it read, edit and run a command. | Implemented |
-| MGD-05 | Must | The SDKs are installed only when the user clicks **Install Agent SDKs**, into `~/Library/Application Support/Worktree Browser/agent-bridge`, with `npm ci --ignore-scripts` against the lockfile compiled into the app. An install made from a different lockfile is not reused. Node.js 22.19 or newer is required; a missing or older Node.js, or a failed install, is explained in the pane with **Try Again**. No prompt can be sent before the install. `WORKTREE_BROWSER_NODE` names a specific Node.js. | `the_sdks_count_as_installed_only_for_the_bundled_lockfile`, `a_node_too_old_for_the_sdks_is_refused_with_what_was_found`, `agent_sdks_are_installed_only_when_asked_and_models_load_once_ready` | Implemented |
-| MGD-06 | Must | The conversation shows the user's prompts, the agent's replies, and one collapsed row per thinking block and tool call. A tool row is a one-line description of the activity (`Read src/main.rs`, `Run cargo test`, `Search for “fn main” in src`, `Edit 3 files`, or the agent's own description of a command) with a running, done or failed mark, not the call's full input. A thinking row shows the first line of the reasoning summary. Clicking a row expands it to the tool's input and output, or the full summary; long values are cut. Rows update in place as the turn streams. | `tool_calls_are_summarized_in_one_line_for_every_harness`, `long_summaries_are_cut_to_one_short_line`, `thinking_and_tool_rows_start_collapsed_and_toggle`, `agent_activity_streams_into_collapsed_rows_that_expand_on_click`, `expanded_tool_detail_lists_the_input_then_the_output`, `streamed_text_appends_and_a_full_text_replaces`, `tool_calls_update_in_place_and_keep_their_name_and_input`, `item_ids_reused_by_a_later_turn_start_new_rows` | Implemented |
-| MGD-07 | Must | Follow-up prompts are always allowed. One sent while the agent is working is queued, shown above the prompt field, and can be removed. When the turn ends (finished, stopped or failed) the oldest queued prompt goes in, one per turn. A turn ends once: a second end reported for it (an error, then the failed turn) is ignored, and an error with no turn running is only noted. With the agent idle, a prompt goes in at once. | `follow_ups_wait_for_the_running_turn_and_go_in_one_at_a_time`, `a_turn_that_ends_twice_releases_only_one_follow_up`, `node --test` (a Codex error is a note, not a turn end) | Implemented |
-| MGD-08 | Should | **Stop** interrupts the running turn. The turn ends when the harness reports it, the transcript says `Stopped.`, and tool calls that were still running are marked as not finished. | `stop_interrupts_only_a_running_turn`, `ending_a_turn_settles_running_tools_and_reports_why_it_stopped` | Implemented |
-| MGD-09 | Must | An agent keeps working while another worktree or project is selected. A managed worktree's sidebar row has a spark badge on the right: muted when idle, purple while the agent works, and a cyan dot when a turn finished out of view. Opening the worktree clears the dot. Quitting stops agents; when one is working, the quit confirmation says so. Removing a project stops the agents in its worktrees, and its confirmation says so when one is working. | `an_agent_keeps_working_out_of_view_and_its_badge_reports_the_finished_turn`, `removing_a_project_stops_the_agents_in_its_worktrees`; Manual: quit while an agent works and read the confirmation. | Implemented |
-| MGD-10 | Must | Once a conversation has started, its harness, model and thinking level are fixed and shown in the worktree header. **New Chat** stops the conversation's agent (a running turn ends as stopped), sets the conversation aside under **Earlier chats** (MGD-15) with any queued follow-ups back in its prompt field, keeps the same harness and model picked, and returns to the centered form. A chat that never started isn't kept. Events still arriving from the set-aside conversation are ignored, except the harness's id for it. | `a_new_chat_sets_the_conversation_aside_and_ignores_its_late_events`, `the_first_prompt_starts_the_chosen_harness_model_and_thinking_level` | Implemented |
-| MGD-11 | Must | If the sidecar stops, the turn ends with the reason (the end of its error output), queued follow-ups are put back in the prompt field, and the conversation stays readable. The next prompt starts the agent again. If the harness named its conversation (MGD-15), the agent resumes it and remembers the earlier messages; otherwise the transcript notes that it doesn't. An error the sidecar reports for a command ends the turn as failed without ending the conversation. | `a_bridge_that_stops_ends_the_turn_and_returns_queued_follow_ups`, `a_bridge_that_dies_reports_its_last_words` | Implemented |
-| MGD-12 | Must | The pane has no permission prompt, so each harness runs unattended within its own guard rails. Claude uses the permission mode from the user's Claude settings; a tool call that would ask for permission is declined and the transcript says which tool. Codex runs with its `workspace-write` sandbox and never asks; it may write to the worktree and to the repository's Git directory (so it can commit from a linked worktree). Pi has no permission system. | Manual: with Claude's default permission mode, ask for a command that needs approval and read the notice; ask Codex to commit in a linked worktree. | Implemented |
-| MGD-13 | Must | A managed worktree whose folder is missing is unavailable like any other (WT-04) and starts no agent. | `an_unavailable_managed_worktree_starts_no_agent` | Implemented |
-| MGD-14 | Must | Replies are drawn as Markdown. A link in a reply opens only if it is a plain `https://` URL; anything else is refused with a notice. | `only_plain_https_links_are_opened`; Manual: Markdown lists, code and bold render in the palette's colors. | Implemented |
-| MGD-15 | Must | A worktree's earlier conversations can be resumed. The centered form lists them under **Earlier chats**, newest first, each with its harness icon, first prompt and model. Clicking one brings back its transcript, harness, model and thinking level, and sets the current conversation aside in its place (text typed into a fresh form is kept in the prompt field). The bridge reports each harness's own id for the conversation (Claude's session id, Codex's thread id, Pi's session id), and the next prompt starts the agent on that saved conversation (`resume`), so it remembers what was said. Earlier chats survive a restart (MGD-16); removing the project drops them. | `an_earlier_chat_resumes_the_harness_conversation_it_left`, `removing_a_project_stops_the_agents_in_its_worktrees`, `bridge_lines_parse_into_events_and_log_noise_is_skipped`, `commands_serialize_as_tagged_json_lines`, `node --test` (the Claude and Codex session ids); Manual: with each harness, send a prompt, click **New Chat**, resume the chat and ask what was said before. | Implemented |
-| MGD-16 | Must | Quitting the app doesn't lose a managed worktree's conversations. For each managed worktree the app saves the conversation its pane shows and its earlier chats, but only as pointers: the harness, its id for the conversation, the model, thinking level and first prompt (`conversations.json` in Application Support). The messages stay in the harness's own session files. After a restart the worktree opens on its last conversation, not the New Chat form; the bridge reads its messages back from the harness (`history`) and the transcript shows them, and the next prompt resumes it. Codex can't read a thread's messages back, so its transcript says so, but the agent still remembers them. A chat the harness never named, and the chats of a worktree that is no longer managed, aren't restored. | `a_conversation_resumes_where_it_left_off_after_the_app_restarts`, `saved_conversations_of_worktrees_no_longer_managed_are_not_restored`, `saved_conversations_survive_a_restart_for_any_worktree_path`, `node --test` (Claude and Pi sessions read back); Manual: with each harness, send a prompt, quit, relaunch, open the worktree, read the transcript and ask what was said before. | Implemented |
+- **New Worktree** has an **Open with** choice: **Terminal** (the default) or **Managed Agent**. A managed worktree opens the agent pane and never starts a terminal.
+- A worktree's **⋮** menu switches it between managed agent and terminal. Switching stops neither the tmux session nor the agent's conversation.
+- Which worktrees are managed is saved with the project's bookmark.
+- A managed worktree whose folder is missing is unavailable and starts no agent.
+
+## Starting a conversation
+
+- A new managed worktree shows a prompt form in the center of the pane: the three harnesses, the models that harness offers the signed-in user, the thinking levels that model accepts, a multi-line prompt field and **Send**.
+- Return sends; Shift+Return starts a new line.
+- Once a conversation has started, its harness, model and thinking level are fixed and shown in the header.
+
+## The agent SDKs
+
+- Harnesses are driven through their official SDKs, hosted by a Node.js sidecar (`agent-bridge/`). Nothing is scraped from a terminal.
+- The SDKs are installed only when the user clicks **Install Agent SDKs**, from the lockfile built into the app, without running install scripts.
+- A missing or too-old Node.js, or a failed install, is explained in the pane with **Try Again**. No prompt can be sent before the install.
+
+## Conversation
+
+- The transcript shows the user's prompts, the agent's replies as Markdown, and one collapsed row per thinking block and tool call.
+- A tool row is a one-line description of the activity (such as `Read src/main.rs`) with a running, done or failed mark. Clicking a row expands it to the detail.
+- Follow-up prompts are always allowed. One sent while the agent works is queued, shown above the prompt field, and can be removed. Queued prompts go in one per turn.
+- **Stop** interrupts the running turn.
+- A link in a reply opens only if it is a plain `https://` URL.
+- If the sidecar stops, the turn ends with the reason, queued follow-ups return to the prompt field, and the next prompt starts the agent again.
+
+## Working in the background
+
+- An agent keeps working while another worktree or project is selected. Its row's badge shows idle, working, or a turn that finished out of view.
+- Quitting, or removing the project, stops its agents. The confirmation says so when one is working.
+
+## Earlier chats
+
+- **New Chat** stops the current conversation's agent, sets the conversation aside under **Earlier chats**, and returns to the prompt form.
+- Clicking an earlier chat brings back its transcript and settings, and the next prompt resumes it, so the agent remembers what was said.
+- Conversations survive a restart: the worktree opens on its last conversation. The app saves only pointers to them (`conversations.json`); the messages stay in the harness's own session files and are read back from it.
+- Codex can't read a thread's messages back, so its transcript says so, but the agent still remembers them.
+
+## Permissions
+
+- The pane has no permission prompt, so each harness runs unattended within its own guard rails.
+- Claude uses the permission mode from the user's Claude settings. A tool call that would ask for permission is declined, and the transcript says which tool.
+- Codex runs in its `workspace-write` sandbox and never asks. It may write to the worktree and to the repository's Git directory, so it can commit from a linked worktree.
+- Pi has no permission system.
+
+## Manual checks
+
+- The prompt form is centered and usable at the default and minimum window sizes.
+- Send one prompt with each harness and watch it read, edit and run a command. Markdown lists, code and bold render in the palette's colors.
+- With Claude's default permission mode, ask for a command that needs approval and read the notice. Ask Codex to commit in a linked worktree.
+- Quit while an agent works and read the confirmation.
+- With each harness, send a prompt, click **New Chat**, resume the chat and ask what was said before.
+- With each harness, send a prompt, quit, relaunch, open the worktree, read the transcript and ask what was said before.
 
 ## Out of scope
 
-- **Conversations started outside the app.** Only conversations the app started are listed (MGD-16). Sessions the harness CLIs saved for the same folder aren't.
-- **Approving tool calls in the app.** See MGD-12. Until there is an approval prompt, choose a Claude permission mode that doesn't need one.
+- **Conversations started outside the app.** Only conversations the app started are listed, not sessions the harness CLIs saved for the same folder.
+- **Approving tool calls in the app.** Until there is an approval prompt, choose a Claude permission mode that doesn't need one.
 - **Changing the harness, model or thinking level mid-conversation.** Start a **New Chat** instead.
 - **Attachments.** Prompts are text; dropped files aren't pasted into the prompt field.

@@ -3,10 +3,14 @@
 //! `Outcome`s, and draws it.
 
 use super::{App, Message, PickMode, ProjectId, background};
-use crate::create::{self, ProjectChoice};
+use crate::create::{self, ProjectChoice, Source};
 use crate::git::{self, Checkout};
+use crate::pull_request;
 use crate::style::{self, Button, Corners, Panel};
-use iced::widget::{button, column, container, operation, row, scrollable, text, text_input};
+use crate::theme::Palette;
+use iced::widget::{
+    button, column, combo_box, container, operation, row, scrollable, text, text_input,
+};
 use iced::{Center, Element, Fill, Task};
 use std::path::{Path, PathBuf};
 
@@ -88,6 +92,32 @@ impl App {
         match draft.update(message) {
             None => Task::none(),
             Some(create::Outcome::Confirm) => self.confirm_creation(),
+            Some(create::Outcome::ListBranches) => {
+                let create::Kind::Worktree {
+                    project, source, ..
+                } = &draft.kind
+                else {
+                    return Task::none();
+                };
+                let (project, source) = (*project, source.clone());
+                background(
+                    move || git::branches(&source),
+                    move |result| Message::BranchesListed(project, result),
+                )
+            }
+            Some(create::Outcome::ListPullRequests) => {
+                let create::Kind::Worktree {
+                    project, anchor, ..
+                } = &draft.kind
+                else {
+                    return Task::none();
+                };
+                let (project, root) = (*project, anchor.root.clone());
+                background(
+                    move || pull_request::list_open(&root),
+                    move |result| Message::OpenPullRequestsListed(project, result),
+                )
+            }
             Some(create::Outcome::Cancel) => {
                 if self.picking || draft.submitting {
                     return Task::none();
@@ -126,15 +156,12 @@ impl App {
                 source,
             } => {
                 let (project, anchor, source) = (*project, anchor.clone(), source.clone());
-                let branch = draft.branch.trim().to_owned();
-                let base = if draft.base.trim().is_empty() {
-                    "HEAD"
-                } else {
-                    draft.base.trim()
-                }
-                .to_owned();
+                // `destination()` succeeded, so the form is complete.
+                let Ok(start) = draft.start() else {
+                    return Task::none();
+                };
                 background(
-                    move || git::add_worktree(&anchor, &source, &branch, &path, &base),
+                    move || git::add_worktree(&anchor, &source, &start, &path),
                     move |result| Message::WorktreeCreated(project, result),
                 )
             }
@@ -185,6 +212,29 @@ impl App {
         Task::none()
     }
 
+    /// The New Worktree form's branch list arrived. Ignored unless the form is
+    /// still open for the same project.
+    pub(super) fn branches_listed(
+        &mut self,
+        id: ProjectId,
+        result: Result<Vec<git::BranchRef>, String>,
+    ) {
+        if let Some(draft) = self.creation.as_mut().filter(|d| d.project() == Some(id)) {
+            draft.branches_listed(result);
+        }
+    }
+
+    /// Like [`Self::branches_listed`], for the open pull requests.
+    pub(super) fn open_pull_requests_listed(
+        &mut self,
+        id: ProjectId,
+        result: Result<Vec<pull_request::Open>, String>,
+    ) {
+        if let Some(draft) = self.creation.as_mut().filter(|d| d.project() == Some(id)) {
+            draft.pull_requests_listed(result);
+        }
+    }
+
     fn creation_error(&mut self, error: String) {
         if let Some(draft) = &mut self.creation {
             draft.submitting = false;
@@ -218,7 +268,7 @@ impl App {
                 .spacing(4)
                 .align_y(Center),
             text(if worktree {
-                "Create a linked checkout on a new local branch."
+                "Create a linked checkout of a new branch, an existing branch or a pull request."
             } else {
                 "Create a folder, initialize Git, and add it to Projects."
             })
@@ -227,25 +277,86 @@ impl App {
         ]
         .spacing(8);
         if let create::Kind::Worktree { source, .. } = &draft.kind {
-            form = form
-                .push(field(
-                    "Branch name",
-                    text_input("feature/my-change", &draft.branch)
-                        .id(CREATE_BRANCH_INPUT)
-                        .on_input_maybe(edit(create::Message::Branch))
-                        .into(),
-                ))
-                .push(field(
-                    "Base ref",
-                    text_input("HEAD", &draft.base)
-                        .on_input_maybe(edit(create::Message::Base))
-                        .into(),
-                ))
-                .push(
-                    text(format!("Base is resolved from {}", source.display()))
-                        .size(11)
-                        .color(p.muted()),
-                );
+            form = form.push(field(
+                "Start from",
+                row![
+                    radio(
+                        p,
+                        "New Branch",
+                        draft.source == Source::NewBranch,
+                        ready,
+                        Source::NewBranch
+                    ),
+                    radio(
+                        p,
+                        "Existing Branch",
+                        draft.source == Source::Branch,
+                        ready,
+                        Source::Branch
+                    ),
+                    radio(
+                        p,
+                        "Pull Request",
+                        draft.source == Source::PullRequest,
+                        ready,
+                        Source::PullRequest
+                    ),
+                ]
+                .spacing(6)
+                .into(),
+            ));
+            let hint = |words: String| text(words).size(11).color(p.muted());
+            form = match draft.source {
+                Source::NewBranch => form
+                    .push(field(
+                        "Branch name",
+                        text_input("feature/my-change", &draft.branch)
+                            .id(CREATE_BRANCH_INPUT)
+                            .on_input_maybe(edit(create::Message::Branch))
+                            .into(),
+                    ))
+                    .push(field(
+                        "Base ref",
+                        text_input("HEAD", &draft.base)
+                            .on_input_maybe(edit(create::Message::Base))
+                            .into(),
+                    ))
+                    .push(hint(format!("Base is resolved from {}", source.display()))),
+                Source::Branch => form
+                    .push(field(
+                        "Branch",
+                        dropdown(
+                            p,
+                            &draft.branches,
+                            draft.existing.as_ref(),
+                            "Search branches",
+                            "Every local branch is already checked out in a worktree, and no remote branch is left.",
+                            |branch| Message::Creation(create::Message::ChooseBranch(branch)),
+                        ),
+                    ))
+                    .push(hint(
+                        "Local branches that no worktree has checked out, then remote branches. \
+                         A remote branch is checked out as a new local branch that tracks it."
+                            .into(),
+                    )),
+                Source::PullRequest => form
+                    .push(field(
+                        "Pull request",
+                        dropdown(
+                            p,
+                            &draft.pull_requests,
+                            draft.pull_request.as_ref(),
+                            "Search by number, title or branch",
+                            "This repository has no open pull requests.",
+                            |pr| Message::Creation(create::Message::ChoosePullRequest(pr)),
+                        ),
+                    ))
+                    .push(hint(
+                        "Open pull requests, from the GitHub CLI. The PR's branch is fetched \
+                         from its remote; a fork's PR is checked out as pr-<number>."
+                            .into(),
+                    )),
+            };
         }
         if worktree {
             // Two buttons acting as a radio group: the chosen one is highlighted.
@@ -349,5 +460,52 @@ impl App {
         .height(Fill)
         .style(style::panel_in(p, Panel::Glass, corners))
         .into()
+    }
+}
+
+/// One button of a **Start from** radio group: the chosen one is highlighted.
+fn radio<'a>(
+    p: Palette,
+    label: &'static str,
+    chosen: bool,
+    ready: bool,
+    source: Source,
+) -> Element<'a, Message> {
+    button(text(label).size(12))
+        .padding([4, 9])
+        .style(style::button(
+            p,
+            if chosen {
+                Button::Selected
+            } else {
+                Button::Secondary
+            },
+        ))
+        .on_press_maybe(ready.then_some(Message::Creation(create::Message::Source(source))))
+        .into()
+}
+
+/// A searchable dropdown over options that load in the background. iced's
+/// `combo_box` filters its list as the user types; the state it searches lives
+/// in the form (`create::Options`), like a controlled component's value.
+fn dropdown<'a, T>(
+    p: Palette,
+    options: &'a create::Options<T>,
+    selected: Option<&'a T>,
+    placeholder: &'a str,
+    empty: &'a str,
+    on_select: impl Fn(T) -> Message + 'static,
+) -> Element<'a, Message>
+where
+    T: std::fmt::Display + Clone + 'static,
+{
+    let note = |words: &'a str| text(words).size(13).color(p.muted()).into();
+    match options {
+        create::Options::NotLoaded | create::Options::Loading => note("Loading…"),
+        create::Options::Failed(error) => note(error),
+        create::Options::Loaded(state) if state.options().is_empty() => note(empty),
+        create::Options::Loaded(state) => combo_box(state, placeholder, selected, on_select)
+            .menu_height(240)
+            .into(),
     }
 }

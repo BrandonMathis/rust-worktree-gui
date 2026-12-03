@@ -106,7 +106,9 @@ impl Preferences {
     }
 
     pub fn font_at_scale(&self, scale: f32) -> FontSettings {
-        let mut settings = self.font.clone();
+        let settings = self.font.clone();
+        #[cfg(target_os = "macos")]
+        let mut settings = settings;
         // Keep iced's shaper for text, but use the same Core Text rasterizer as
         // Alacritty to derive the grid pitch in physical pixels.
         #[cfg(target_os = "macos")]

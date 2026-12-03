@@ -3,10 +3,10 @@
 //! header.
 //!
 //! Leaving a worktree doesn't close its terminal: it moves, still attached to
-//! its tmux session, into a small pool of hidden terminals (TRM-16). Coming
+//! its tmux session, into a small pool of hidden terminals. Coming
 //! back shows it at once, with no new tmux client and no redraw. At launch the
 //! pool is filled with the sessions tmux says were attached most recently, so
-//! the worktrees from the last run are warm too (TRM-27).
+//! the worktrees from the last run are warm too.
 
 use super::view::placeholder;
 use super::{App, Confirmation, Message, Project, background};
@@ -38,7 +38,7 @@ pub(super) enum ConsoleState {
 }
 
 /// A terminal that is ready to open, plus a notice if the worktree's previous
-/// session had been closed by the idle cleanup (TRM-25).
+/// session had been closed by the idle cleanup.
 #[derive(Debug, Clone)]
 pub struct Connection {
     backend: BackendSettings,
@@ -274,7 +274,7 @@ impl App {
     /// Once per launch, after the first session poll that has every project's
     /// worktrees and once the terminal pane has a size: starts hidden
     /// terminals for the sessions tmux says were attached most recently, so
-    /// the worktrees used in the last run open at once (TRM-27). Only
+    /// the worktrees used in the last run open at once. Only
     /// sessions that are already running; it never creates one.
     pub(super) fn warm_recent_terminals(&mut self) -> Task<Message> {
         let loaded = self
@@ -296,7 +296,7 @@ impl App {
                     move || {
                         let (backend, opened) = tmux::prepare(&common_dir, &worktree)?;
                         // Gone since the poll: leave it to a real connection,
-                        // which also explains why (TRM-25).
+                        // which also explains why.
                         if opened.resumed {
                             Ok(backend)
                         } else {
@@ -415,7 +415,7 @@ impl App {
 
     /// The user confirmed closing the session of terminal `console_id`: the
     /// terminal closes at once, its badge clears, and tmux ends the session
-    /// in the background (TRM-28).
+    /// in the background.
     pub(super) fn close_session(&mut self, console_id: u64) -> Task<Message> {
         let worktree = match &self.console {
             ConsoleState::Attached(console) if console.id() == console_id => {

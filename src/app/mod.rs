@@ -118,7 +118,7 @@ pub struct App {
     warm: Vec<Box<Console>>,
     /// The pane size the terminal was last laid out at, for warm terminals.
     terminal_size: Option<iced::Size>,
-    /// Whether the launch-time warm-up has run (TRM-27).
+    /// Whether the launch-time warm-up has run.
     warmed_at_launch: bool,
     terminal_preferences: Preferences,
     window_scale: f32,
@@ -202,6 +202,10 @@ pub enum Message {
     Creation(create::Message),
     ProjectCreated(Result<Checkout, String>),
     WorktreeCreated(ProjectId, Result<PathBuf, String>),
+    /// Branches the New Worktree form can check out, for that project.
+    BranchesListed(ProjectId, Result<Vec<crate::git::BranchRef>, String>),
+    /// Open pull requests the New Worktree form can check out, for that project.
+    OpenPullRequestsListed(ProjectId, Result<Vec<crate::pull_request::Open>, String>),
     Refresh,
     /// The window gained focus: refresh automatically.
     WindowFocused,
@@ -246,7 +250,7 @@ pub enum Message {
     /// Drops the terminal on screen (or a connection in progress); its tmux
     /// session keeps running.
     Detach,
-    /// Asks to close the tmux session of the terminal on screen (TRM-28).
+    /// Asks to close the tmux session of the terminal on screen.
     CloseSession,
     /// A confirmed session close finished.
     SessionClosed(Result<(), String>),
@@ -341,19 +345,47 @@ impl App {
             app.open_after_load(target);
         }
         #[cfg(feature = "capture")]
-        match crate::capture::open() {
+        let task = match crate::capture::open() {
             // The same draft the gear button opens, from the loaded palette.
             Some(crate::capture::Open::Settings) => {
                 app.settings = Some(settings::Draft::new(app.palette));
+                task
             }
             // The first project's list; it fills in once its inventory loads.
             Some(crate::capture::Open::Unavailable) => {
                 app.unavailable_list = app.projects.first().map(|project| project.id);
+                task
+            }
+            Some(crate::capture::Open::NewWorktree) => {
+                Task::batch([task, app.open_new_worktree_for_capture()])
             }
             // Handled once the scripted prompt is sent (`managed.rs`).
-            Some(crate::capture::Open::EarlierChats) | None => {}
-        }
+            Some(crate::capture::Open::EarlierChats) | None => task,
+        };
         (app, task)
+    }
+
+    /// Screenshot builds only: the first project's New Worktree form, listing
+    /// existing branches. Unlike the menu item, it doesn't wait for the
+    /// project's inventory to load.
+    #[cfg(feature = "capture")]
+    fn open_new_worktree_for_capture(&mut self) -> Task<Message> {
+        let Some(project) = self.projects.first() else {
+            return Task::none();
+        };
+        let kind = create::Kind::Worktree {
+            project: project.id,
+            anchor: project.checkout.clone(),
+            source: project.checkout.root.clone(),
+        };
+        let parent = project
+            .checkout
+            .root
+            .parent()
+            .map(std::path::Path::to_path_buf);
+        self.creation = Some(create::Draft::new(kind, parent.unwrap_or_default()));
+        let list = create::Message::Source(create::Source::Branch);
+        self.update(Message::Creation(list))
     }
 
     /// Screenshot builds only: open a worktree as soon as its project loads.
