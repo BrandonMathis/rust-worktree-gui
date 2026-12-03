@@ -1,7 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::runner::{self, Tool};
 
@@ -57,6 +57,9 @@ pub struct Worktree {
     pub locked: Option<String>,
     pub prunable: Option<String>,
     pub directory_exists: bool,
+    /// When the worktree's directory was created (its birth time), if the
+    /// file system records it. The sidebar lists the newest first by default.
+    pub created: Option<SystemTime>,
 }
 
 impl Worktree {
@@ -106,7 +109,11 @@ pub fn inventory(anchor: &Checkout) -> Result<Vec<Worktree>, String> {
     let bytes = git(&anchor.root, &["worktree", "list", "--porcelain", "-z"])?;
     let mut worktrees = parse_worktrees(&bytes)?;
     for tree in &mut worktrees {
-        tree.directory_exists = tree.path.is_dir();
+        // One `stat` gives both answers. `created()` is the birth time, which
+        // macOS records; it is `Err` on file systems that don't.
+        let metadata = std::fs::metadata(&tree.path).ok();
+        tree.directory_exists = metadata.as_ref().is_some_and(std::fs::Metadata::is_dir);
+        tree.created = metadata.and_then(|metadata| metadata.created().ok());
     }
     Ok(worktrees)
 }
@@ -535,6 +542,7 @@ fn parse_worktrees(output: &[u8]) -> Result<Vec<Worktree>, String> {
                 locked: None,
                 prunable: None,
                 directory_exists: false,
+                created: None,
             });
         } else {
             let tree = current.as_mut().ok_or_else(invalid)?;

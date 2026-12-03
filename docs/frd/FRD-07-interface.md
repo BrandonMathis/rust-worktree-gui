@@ -17,6 +17,7 @@
 - Each worktree has one icon on its left: main checkout, linked worktree, its PR state, or a warning when unavailable. The session or agent badge sits on the right.
 - Expanding or collapsing a project only shows or hides its worktrees. It never changes the selection, the terminal or the PR badge.
 - An expanded project lists at most 10 worktrees, then **Show N more**. The selected worktree is always listed.
+- Worktrees default to newest first. Dragging a worktree within its project saves a custom order; newly discovered worktrees stay above that saved order.
 - The project list scrolls without drawing a scrollbar, so nothing overlaps the row menus and badges.
 - Toolbar buttons are icons with tooltips, and are disabled when their action isn't available.
 
@@ -40,5 +41,6 @@ Check these at the default and minimum window sizes (`src/main.rs`).
 - Each kind of worktree shows the right icon shape and color.
 - Bookmark enough projects to overflow the sidebar, scroll it, and hover a worktree row: its **⋮** button is fully visible with no scrollbar beside it.
 - In a project with more than 10 worktrees, check the **Show N more** count, then expand and collapse it.
+- Drag a worktree to the top and bottom, check the insertion line, then relaunch and confirm the order remains. A click still selects the row and its **⋮** menu still opens.
 - Drag the sidebar gutter and check the resize cursor and that labels truncate.
 - Read the title bar of `cargo run` on a branch, and of the installed release.

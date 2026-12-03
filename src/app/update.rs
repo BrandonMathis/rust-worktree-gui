@@ -90,6 +90,16 @@ impl App {
                 }
                 Task::none()
             }
+            Message::ReorderWorktree {
+                project,
+                source,
+                slot,
+            } => {
+                if let Err(error) = self.reorder_worktree(project, &source, slot) {
+                    self.notice = Some(error);
+                }
+                Task::none()
+            }
             Message::SelectWorktree(id, path) => {
                 // Clicking the selected worktree again must not re-run `gh`.
                 let changed = self.selection.as_ref().is_none_or(|selection| {

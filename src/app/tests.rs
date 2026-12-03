@@ -334,6 +334,106 @@ fn a_failed_reorder_keeps_the_original_order_and_shows_the_error() {
     assert!(path.is_dir());
 }
 
+/// The first project's worktree paths in the order the sidebar lists them.
+fn worktree_order(app: &App) -> Vec<&Path> {
+    app.projects[0]
+        .ordered_worktrees()
+        .into_iter()
+        .map(|tree| tree.path.as_path())
+        .collect()
+}
+
+#[test]
+fn worktrees_are_listed_newest_first_until_the_user_drags_them_into_a_saved_order() {
+    let (tmp, mut app, id, root, linked) = app_with_linked_checkout();
+    let extra = add_worktrees(&mut app, &linked, 2, true);
+    let (older, undated) = (extra[0].clone(), extra[1].clone());
+    let at = |secs| Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs));
+    for tree in app.projects[0].inventory.as_mut().unwrap() {
+        tree.created = match &tree.path {
+            path if *path == root => at(10),
+            path if *path == older => at(20),
+            path if *path == linked => at(30),
+            _ => None,
+        };
+    }
+    // Newest first; a worktree whose birth time is unknown goes last.
+    assert_eq!(worktree_order(&app), [&linked, &older, &root, &undated]);
+
+    app.select(id, Some(linked.clone()));
+    app.console = ConsoleState::Connecting(9);
+    let selection = app.selection.clone();
+    for (source, slot, expected) in [
+        (
+            &root,
+            Slot::Before(linked.clone()),
+            [&root, &linked, &older, &undated],
+        ),
+        (
+            &undated,
+            Slot::Before(linked.clone()),
+            [&root, &undated, &linked, &older],
+        ),
+        (
+            &root,
+            Slot::After(older.clone()),
+            [&undated, &linked, &older, &root],
+        ),
+    ] {
+        let task = app.update(Message::ReorderWorktree {
+            project: id,
+            source: source.clone(),
+            slot,
+        });
+        assert_eq!(task.units(), 0, "reordering must not reconnect or refresh");
+        assert_eq!(worktree_order(&app), expected);
+    }
+    assert_eq!(app.selection, selection);
+    assert!(matches!(app.console, ConsoleState::Connecting(9)));
+
+    // The order survives a restart, and a worktree that is new since the
+    // drag is listed above it.
+    let (mut restored, _) =
+        App::from_bookmarks(Store::open_path(tmp.path().join("config/projects.json")));
+    restored.projects[0].inventory = app.projects[0].inventory.clone();
+    let newer = add_worktrees(&mut restored, &linked, 1, true).remove(0);
+    assert_eq!(
+        worktree_order(&restored),
+        [&newer, &undated, &linked, &older, &root]
+    );
+}
+
+#[test]
+fn a_failed_worktree_reorder_keeps_the_order_and_shows_the_error() {
+    let (tmp, mut app, id, root, linked) = app_with_linked_checkout();
+    assert_eq!(
+        worktree_order(&app),
+        [&linked, &root],
+        "the linked checkout is newer"
+    );
+    // Put a directory at the file path so the atomic rename cannot succeed.
+    let path = tmp.path().join("config/projects.json");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+
+    let _ = app.update(Message::ReorderWorktree {
+        project: id,
+        source: linked.clone(),
+        slot: Slot::Before(root.clone()),
+    });
+    assert!(
+        app.notice.is_none(),
+        "dropping back in the same slot must not save"
+    );
+    let _ = app.update(Message::ReorderWorktree {
+        project: id,
+        source: root.clone(),
+        slot: Slot::Before(linked.clone()),
+    });
+    assert!(app.notice.as_ref().unwrap().contains("Could not save"));
+    assert_eq!(worktree_order(&app), [&linked, &root]);
+}
+
 #[test]
 fn startup_restores_bookmarks_and_refreshes_each_project() {
     let (tmp, first) = fixture();
@@ -1365,6 +1465,8 @@ fn add_worktrees(app: &mut App, template: &Path, count: usize, available: bool) 
         .map(|n| Worktree {
             path: template.path.with_file_name(format!("extra {n}")),
             directory_exists: available,
+            // No birth time: listed after the fixture's two, in Git's order.
+            created: None,
             ..template.clone()
         })
         .collect();
@@ -1387,9 +1489,14 @@ fn long_worktree_lists_show_ten_until_the_user_shows_them_all() {
     let extra = add_worktrees(&mut app, &linked, 11, true);
     let last = extra[10].clone();
 
+    let ordered: Vec<PathBuf> = app.projects[0]
+        .ordered_worktrees()
+        .iter()
+        .map(|tree| tree.path.clone())
+        .collect();
     let (paths, hidden) = sidebar_listing(&app, &root);
     assert_eq!((paths.len(), hidden), (10, 3));
-    assert_eq!(paths[0], root);
+    assert_eq!(paths, ordered[..10]);
     assert!(app.projects[0].sidebar_rows(Some(&root)).collapsible);
 
     // The selected worktree stays listed even past the limit.
@@ -1398,17 +1505,7 @@ fn long_worktree_lists_show_ten_until_the_user_shows_them_all() {
     assert_eq!(paths.last(), Some(&last));
 
     let _ = app.update(Message::ShowAllWorktrees(id, true));
-    assert_eq!(
-        sidebar_listing(&app, &root),
-        (
-            app.projects[0]
-                .worktrees()
-                .iter()
-                .map(|t| t.path.clone())
-                .collect(),
-            0
-        )
-    );
+    assert_eq!(sidebar_listing(&app, &root), (ordered, 0));
 
     let _ = app.update(Message::ShowAllWorktrees(id, false));
     assert_eq!(sidebar_listing(&app, &root).1, 3);
@@ -1424,9 +1521,10 @@ fn unavailable_worktrees_leave_the_sidebar_for_a_list_in_the_project_menu() {
     };
 
     // Only available worktrees are listed, and they don't count toward the limit.
+    // The linked checkout was created after the main one, so it leads.
     assert_eq!(
         sidebar_listing(&app, &root),
-        (vec![root.clone(), linked.clone()], 0)
+        (vec![linked.clone(), root.clone()], 0)
     );
     assert!(!app.projects[0].sidebar_rows(Some(&root)).collapsible);
     // A selected worktree stays listed even when it becomes unavailable.
