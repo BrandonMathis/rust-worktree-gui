@@ -37,6 +37,7 @@ mod perf;
 mod projects;
 mod pull_requests;
 mod reorderable;
+mod row_badge;
 mod sessions;
 mod sidebar;
 mod terminal_pane;
@@ -190,6 +191,8 @@ struct RenameDraft {
 pub enum Confirmation {
     Quit,
     RemoveProject(ProjectId),
+    /// Close the tmux session of the terminal on screen, by its console id.
+    CloseSession(u64),
 }
 
 #[derive(Debug, Clone)]
@@ -254,7 +257,13 @@ pub enum Message {
     Prepared(u64, Result<Connection, String>),
     /// A launch-time warm terminal for this worktree is ready to start.
     Warmed(u64, PathBuf, Result<BackendSettings, String>),
+    /// Drops the terminal on screen (or a connection in progress); its tmux
+    /// session keeps running.
     Detach,
+    /// Asks to close the tmux session of the terminal on screen.
+    CloseSession,
+    /// A confirmed session close finished.
+    SessionClosed(Result<(), String>),
     Terminal(iced_term::Event),
     WindowOpened(iced::window::Id),
     WindowScale(f32),

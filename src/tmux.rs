@@ -264,6 +264,31 @@ pub fn close_if_detached(tmux: impl Fn() -> Command, name: &str) -> bool {
     !has_session(tmux(), name)
 }
 
+/// Ends a worktree's tmux session (under either of its names) and every
+/// process in it, even with clients attached. Only the user asks for this,
+/// after confirming. A worktree with no session is already done.
+/// Blocking: run it off the UI thread.
+pub fn close_session(
+    tmux: impl Fn() -> Command,
+    common_dir: &Path,
+    worktree: &Path,
+) -> Result<(), String> {
+    // Names hash the canonical path, as `prepare` does.
+    let worktree = canonical_worktree(worktree)?;
+    for name in SessionNames::new(common_dir, &worktree).both() {
+        if has_session(tmux(), &name) {
+            let _ = runner::run(
+                tmux().args(["kill-session", "-t", &format!("={name}")]),
+                TIMEOUT,
+            );
+            if has_session(tmux(), &name) {
+                return Err(format!("Could not close the tmux session {name}."));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The tmux client runs in the PTY with the app's environment plus `env` below. The
 /// backend can only add variables, so the Git overrides are removed from the app's
 /// own environment at startup instead (`runner::remove_git_overrides_from_process`).
@@ -668,6 +693,45 @@ pub(crate) mod tests {
         let sessions = list_sessions(server.command());
         assert!(!sessions[&name].bell, "tmux left it unflagged");
         assert!(sessions[&name].last_attached > 0);
+    }
+
+    #[test]
+    fn closing_a_worktrees_session_ends_it_and_leaves_other_sessions_running() {
+        let Some(server) = PrivateServer::start() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let (closing, other) = (
+            tmp.path().join("closing tree"),
+            tmp.path().join("other tree"),
+        );
+        for dir in [&closing, &other] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let common_dir = Path::new("/repo/.git");
+        let names = |dir: &Path| SessionNames::new(common_dir, &dir.canonicalize().unwrap());
+        let closing_names = names(&closing);
+        let other_name = names(&other).short().to_owned();
+        // A session under each of the worktree's names, plus another worktree's.
+        server.new_session(closing_names.short(), &["/bin/sleep", "60"]);
+        server.new_session(&closing_names.legacy, &["/bin/sleep", "60"]);
+        server.new_session(&other_name, &["/bin/sleep", "60"]);
+
+        // The path is canonicalized first, as `prepare` does.
+        let uncanonical = tmp.path().join("other tree/../closing tree");
+        assert_eq!(
+            close_session(|| server.command(), common_dir, &uncanonical),
+            Ok(())
+        );
+        assert!(!has_session(server.command(), closing_names.short()));
+        assert!(!has_session(server.command(), &closing_names.legacy));
+        assert!(has_session(server.command(), &other_name));
+
+        // Nothing left to close is not an error.
+        assert_eq!(
+            close_session(|| server.command(), common_dir, &closing),
+            Ok(())
+        );
     }
 
     #[test]

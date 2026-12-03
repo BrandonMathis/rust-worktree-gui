@@ -17,7 +17,8 @@
 - Session names are short and stable. A change to how they are derived migrates running sessions in place, never kills them.
 - All sessions live on the app's own tmux server (`tmux -L worktree-browser`), apart from the user's default one.
 - New panes default to `zsh`, unless the user's tmux config chooses another shell. The first pane starts in the worktree folder.
-- Switching worktrees, **Detach**, hiding the sidebar or quitting never stops the shell. Reconnecting resumes it.
+- Switching worktrees, cancelling a connection, hiding the sidebar or quitting never stops the shell. Reconnecting resumes it unless the user closed the session or idle cleanup closed it.
+- While a terminal is attached, **Close** asks for confirmation that names the worktree, then ends that worktree's tmux session and everything running in it. Cancelling leaves it alone, and a failure appears in the notice bar.
 - tmux is found on `PATH` or in the usual Homebrew and MacPorts folders. A missing tmux shows install guidance.
 
 ## Warm terminals
@@ -25,12 +26,13 @@
 - Leaving a worktree keeps its terminal hidden and attached, so coming back shows it at once with no reconnect or redraw.
 - Up to 6 are kept besides the one on screen. Past that, the least recently viewed one is closed; its session keeps running.
 - At launch, the app warms the worktrees whose sessions were attached most recently. It never creates a session to do so.
-- **Detach** closes only the terminal on screen.
+- Closing a session closes only the terminal on screen and that worktree's session. Other worktrees' sessions and warm terminals stay running.
 
 ## Session badges
 
 - Each worktree row shows whether its session is running, has new output since the user last looked, or rang the bell (for example, an agent finished or needs input).
 - Selecting the worktree clears its badge, and the session on screen never shows as unseen.
+- Closing a session clears its badge immediately.
 - Badges come from a read-only tmux query every few seconds. A missing tmux or a stopped server shows no badges and no error.
 
 ## Idle session cleanup

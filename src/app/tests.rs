@@ -1261,6 +1261,65 @@ fn leaving_a_worktree_keeps_its_terminal_warm_and_returning_shows_it_at_once() {
 }
 
 #[test]
+fn closing_a_session_asks_first_then_ends_it_and_clears_its_badge() {
+    use crate::tmux::SessionActivity;
+    let (_tmp, mut app, id, root, linked) = app_with_linked_checkout();
+    let _ = app.update(Message::SelectWorktree(id, root.clone()));
+    let root_terminal = attach_terminal(&mut app, &root);
+    let _ = app.update(Message::SelectWorktree(id, linked.clone()));
+    let terminal = attach_terminal(&mut app, &linked);
+    let live = vec![(
+        (id, linked.clone()),
+        SessionActivity {
+            last_activity: 100,
+            bell: false,
+            last_attached: 0,
+        },
+    )];
+    let _ = app.update(Message::SessionPollTick);
+    let request = app.session_request.unwrap();
+    let _ = app.update(Message::SessionsPolled(request, live.clone()));
+    let badge = |app: &App| app.projects[0].session_badge(&linked);
+    assert!(badge(&app).is_some());
+
+    // Nothing closes until the user answers, and not when they cancel.
+    let action = Confirmation::CloseSession(terminal);
+    let _ = app.update(Message::CloseSession);
+    assert_eq!(app.pending_confirmation, Some(action));
+    assert_eq!(shown_id(&app), Some(terminal));
+    let _ = app.update(Message::ConfirmationAnswered(action, false));
+    assert_eq!(shown_id(&app), Some(terminal));
+    assert!(badge(&app).is_some());
+
+    // Confirmed: the terminal closes rather than going warm, the badge clears
+    // at once, and tmux closes the session in the background.
+    let _ = app.update(Message::CloseSession);
+    let _ = app.update(Message::SessionPollTick);
+    let stale = app.session_request.unwrap();
+    let task = app.update(Message::ConfirmationAnswered(action, true));
+    assert_eq!(task.units(), 1, "the tmux close");
+    assert!(matches!(app.console, ConsoleState::Detached));
+    assert_eq!(warm_ids(&app), [root_terminal], "other terminals stay");
+    assert_eq!(badge(&app), None);
+
+    // A poll from before the close can't bring the badge back; a fresh one runs.
+    assert_eq!(app.update(Message::SessionClosed(Ok(()))).units(), 1);
+    let _ = app.update(Message::SessionsPolled(stale, live));
+    assert_eq!(badge(&app), None);
+    assert!(app.notice.is_none());
+
+    let _ = app.update(Message::SessionClosed(Err("Could not close it.".into())));
+    assert_eq!(app.notice.as_deref(), Some("Could not close it."));
+
+    // An answer about a terminal that is no longer on screen closes nothing.
+    let _ = app.update(Message::SelectWorktree(id, root.clone()));
+    app.pending_confirmation = Some(action);
+    let task = app.update(Message::ConfirmationAnswered(action, true));
+    assert_eq!(task.units(), 0);
+    assert_eq!(shown_id(&app), Some(root_terminal));
+}
+
+#[test]
 fn the_least_recently_viewed_warm_terminal_closes_first() {
     let (_tmp, mut app, id, root, _linked) = app_with_linked_checkout();
     let extra = add_worktrees(&mut app, &root, WARM_TERMINALS + 1, true);

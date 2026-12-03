@@ -9,7 +9,7 @@
 
 ## Safety
 
-- The app must be safe to point at real repositories: it never destroys the user's worktrees, files, sessions or configuration.
+- The app must be safe to point at real repositories: it never destroys the user's worktrees, files or configuration, and closes tmux sessions only under the explicit policies in `AGENTS.md`.
 - The exact rules (what the app may read, change or close, and how it runs external tools) are in [AGENTS.md](../../AGENTS.md) under "Rules". They are kept only there, so edit that list, not this page.
 
 ## Performance

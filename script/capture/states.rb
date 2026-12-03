@@ -51,6 +51,7 @@ module CaptureStates
       covers: %w[
         src/app/view.rs src/app/sidebar.rs src/app/widgets.rs src/app/pull_requests.rs
         src/app/sessions.rs src/app/terminal_pane.rs src/app/reorderable.rs src/row_menu.rs
+        src/app/row_badge.rs
         src/terminal.rs src/terminal_config.rs vendor/iced_term/src/**/*
       ],
       project: 0, worktree: "acme-api-session-tokens",
@@ -86,7 +87,7 @@ module CaptureStates
       size: "820x440",
       covers: %w[
         src/app/view.rs src/app/sidebar.rs src/app/widgets.rs src/app/pull_requests.rs
-        src/app/terminal_pane.rs
+        src/app/terminal_pane.rs src/app/row_badge.rs
       ],
       project: 0, worktree: "acme-api-rate-limiter",
       layout: lambda do |tmux, pane|
