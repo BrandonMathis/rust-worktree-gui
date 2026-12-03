@@ -95,7 +95,7 @@ jobs:
       # tmux-backed tests skip without tmux; install it so they run.
       - run: brew install tmux
       # Runs every test once, instrumented: the app and the vendored iced_term
-      # (including the NFR-08 performance tests). The floor measures app code
+      # (including its terminal performance tests). The floor measures app code
       # only, so vendored files are left out of the report. Raise the floor as
       # coverage grows.
       - run: cargo llvm-cov --locked --workspace --ignore-filename-regex 'vendor/' --lcov --output-path lcov.info --fail-under-lines 50

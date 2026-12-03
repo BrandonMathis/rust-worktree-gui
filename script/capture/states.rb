@@ -50,7 +50,7 @@ module CaptureStates
       size: "1120x720",
       covers: %w[
         src/app/view.rs src/app/sidebar.rs src/app/widgets.rs src/app/pull_requests.rs
-        src/app/sessions.rs src/app/terminal_pane.rs src/app/project_list.rs src/row_menu.rs
+        src/app/sessions.rs src/app/terminal_pane.rs src/app/reorderable.rs src/row_menu.rs
         src/terminal.rs src/terminal_config.rs vendor/iced_term/src/**/*
       ],
       project: 0, worktree: "acme-api-session-tokens",
@@ -149,6 +149,13 @@ module CaptureStates
       open: "earlier-chats",
       prompt: "Add an audit log entry for every API request, with tests.",
       settle: 4
+    },
+    {
+      name: "10-new-worktree",
+      title: "New Worktree — start from a new branch, an existing branch or a pull request",
+      size: "1120x720",
+      covers: %w[src/create.rs src/app/creation.rs],
+      open: "new-worktree"
     }
   ].freeze
 

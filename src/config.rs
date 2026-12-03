@@ -82,8 +82,7 @@ impl Store {
         Self::open_path(support_dir()?.join("projects.json"))
     }
 
-    /// The log of tmux sessions the idle cleanup closed, next to the bookmarks
-    /// (TRM-25).
+    /// The log of tmux sessions the idle cleanup closed, next to the bookmarks.
     pub fn closed_sessions_path(&self) -> PathBuf {
         self.path.with_file_name("closed-sessions.json")
     }

@@ -31,6 +31,14 @@ impl App {
             Message::Creation(message) => self.creation_message(message),
             Message::ProjectCreated(result) => self.project_created(result),
             Message::WorktreeCreated(id, result) => self.worktree_created(id, result),
+            Message::BranchesListed(id, result) => {
+                self.branches_listed(id, result);
+                Task::none()
+            }
+            Message::OpenPullRequestsListed(id, result) => {
+                self.open_pull_requests_listed(id, result);
+                Task::none()
+            }
             Message::Refresh => self.refresh_all(),
             Message::WindowFocused => self.refresh_all_automatically(),
             Message::WatchTick => self.watch_tick(),

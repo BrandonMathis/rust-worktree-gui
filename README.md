@@ -2,7 +2,7 @@
 
 A macOS app for working across Git worktrees. Bookmark repositories, browse their worktrees in a sidebar, and click one to open its own persistent tmux session in an embedded terminal. The terminal runs Alacritty's engine (via `iced_term`), so it doesn't need the Alacritty app, and it picks up your Alacritty font, colors and key bindings. A worktree can also be *managed*: its pane is a small agent harness for Claude, Codex or Pi instead of a terminal.
 
-Requirements live in [`docs/frd/`](docs/frd/README.md).
+What the app does is described in [`docs/frd/`](docs/frd/README.md).
 
 ## Run
 

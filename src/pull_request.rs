@@ -5,7 +5,7 @@
 //! [`Badges`] until the next lookup answers.
 
 use crate::actions::OPEN_TIMEOUT;
-use crate::git::Worktree;
+use crate::git::{PullRequestHead, Worktree};
 use crate::runner::{self, Tool};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -19,6 +19,7 @@ const TIMEOUT: Duration = Duration::from_secs(8);
 /// shows no badge.
 const LIMIT: &str = "200";
 const FIELDS: &str = "number,state,isDraft,headRefName,url,isCrossRepository";
+const OPEN_FIELDS: &str = "number,title,headRefName,url,isCrossRepository";
 
 #[derive(Clone, Debug)]
 pub struct PullRequest {
@@ -75,16 +76,7 @@ pub fn list(checkout: &Path) -> Option<Vec<PullRequest>> {
 }
 
 fn list_with(cli: &Path, checkout: &Path, timeout: Duration) -> Option<Vec<PullRequest>> {
-    let mut command = runner::command(cli);
-    command
-        .args(["pr", "list", "--state", "all", "--limit", LIMIT])
-        .args(["--json", FIELDS])
-        // gh finds the GitHub repository from this checkout's remotes.
-        .current_dir(checkout)
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env_remove("GH_REPO");
-    let output = runner::run(&mut command, timeout).ok()?;
+    let output = runner::run(&mut gh_pr_list(cli, checkout, "all", FIELDS), timeout).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -110,21 +102,113 @@ fn validate(pr: Listed) -> Option<PullRequest> {
         "MERGED" => Status::Merged,
         _ => return None,
     };
-    // Only pass an HTTPS pull request URL to the OS, never a custom URL scheme.
-    let (host, path) = pr.url.strip_prefix("https://")?.split_once('/')?;
-    if host.is_empty()
-        || host.contains(['@', '\\'])
-        || pr.url.chars().any(char::is_whitespace)
-        || !path.ends_with(&format!("/pull/{}", pr.number))
-    {
-        return None;
-    }
+    repository_of(&pr.url, pr.number)?;
     Some(PullRequest {
         number: pr.number,
         status,
         url: pr.url,
         head: pr.head_ref_name,
     })
+}
+
+/// `gh pr list` for the repository checked out at `checkout`, never prompting.
+fn gh_pr_list(cli: &Path, checkout: &Path, state: &str, fields: &str) -> Command {
+    let mut command = runner::command(cli);
+    command
+        .args(["pr", "list", "--state", state, "--limit", LIMIT])
+        .args(["--json", fields])
+        // gh finds the GitHub repository from this checkout's remotes.
+        .current_dir(checkout)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("GH_REPO");
+    command
+}
+
+/// The base repository (`https://host/owner/name`) of PR `number` from its URL,
+/// or `None` unless the URL is a plain `https://…/pull/<number>`. Only such a
+/// URL is passed to the OS or to Git, never a custom URL scheme or credentials.
+fn repository_of(url: &str, number: u64) -> Option<&str> {
+    let (host, path) = url.strip_prefix("https://")?.split_once('/')?;
+    if host.is_empty() || host.contains(['@', '\\']) || url.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let repository = url.strip_suffix(&format!("/pull/{number}"))?;
+    // The path must still name a repository: `https://host/pull/7` doesn't.
+    path.contains("/pull/").then_some(repository)
+}
+
+/// An open pull request the New Worktree form can check out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Open {
+    pub head: PullRequestHead,
+    title: String,
+}
+
+/// `Display` is what the pull request dropdown shows and searches: the number,
+/// title and branch can all be typed to find a PR.
+impl std::fmt::Display for Open {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let fork = if self.head.fork { " (fork)" } else { "" };
+        write!(
+            f,
+            "#{} {} · {}{fork}",
+            self.head.number, self.title, self.head.branch
+        )
+    }
+}
+
+/// One entry of `gh pr list --state open --json …`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListedOpen {
+    number: u64,
+    title: String,
+    url: String,
+    head_ref_name: String,
+    #[serde(default)]
+    is_cross_repository: bool,
+}
+
+/// Lists the open PRs of the repository checked out at `checkout`, newest first.
+/// Blocking: run it with `background(...)`. Unlike [`list`], a failure is a
+/// message for the user, since they asked for this list.
+pub fn list_open(checkout: &Path) -> Result<Vec<Open>, String> {
+    let cli = runner::find(Tool::Gh)
+        .map_err(|error| format!("Listing pull requests needs the GitHub CLI: {error}"))?;
+    list_open_with(&cli, checkout, TIMEOUT)
+}
+
+fn list_open_with(cli: &Path, checkout: &Path, timeout: Duration) -> Result<Vec<Open>, String> {
+    let output = runner::run(&mut gh_pr_list(cli, checkout, "open", OPEN_FIELDS), timeout)
+        .map_err(|error| format!("gh pr list {error}."))?;
+    if !output.status.success() {
+        return Err(format!(
+            "gh pr list failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    open_from_list(&output.stdout)
+}
+
+fn open_from_list(bytes: &[u8]) -> Result<Vec<Open>, String> {
+    let listed: Vec<ListedOpen> = serde_json::from_slice(bytes)
+        .map_err(|error| format!("gh pr list returned unexpected output: {error}"))?;
+    Ok(listed
+        .into_iter()
+        .filter_map(|pr| {
+            let repository = repository_of(&pr.url, pr.number)?;
+            (pr.number != 0 && !pr.head_ref_name.is_empty()).then(|| Open {
+                head: PullRequestHead {
+                    number: pr.number,
+                    branch: pr.head_ref_name,
+                    fork: pr.is_cross_repository,
+                    repository: repository.to_owned(),
+                },
+                title: pr.title,
+            })
+        })
+        .collect())
 }
 
 /// The PR to badge for `branch`. If several PRs share the head branch (for example
@@ -348,6 +432,47 @@ mod tests {
         assert!(from_list(b"not json").is_none());
         let prs = from_list(response(7, "https://github.com/o/r/pull/7").as_bytes()).unwrap();
         assert_eq!(prs[0].number, 7);
+    }
+
+    #[test]
+    fn open_pull_requests_list_their_branch_and_repository_for_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("main checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let cli = script(
+            dir.path(),
+            "gh",
+            &format!(
+                r#"set -eu
+[ "${{PWD##*/}}" = 'main checkout' ]
+[ "$GH_PROMPT_DISABLED" = 1 ]
+[ "$*" = 'pr list --state open --limit 200 --json {OPEN_FIELDS}' ]
+cat <<'EOF'
+[{{"number":42,"title":"Add webhooks","url":"https://github.com/acme/widgets/pull/42","headRefName":"feature/webhooks","isCrossRepository":false}},
+ {{"number":43,"title":"Fix typo","url":"https://github.com/acme/widgets/pull/43","headRefName":"main","isCrossRepository":true}},
+ {{"number":44,"title":"Bad","url":"x-custom://github.com/acme/widgets/pull/44","headRefName":"bad"}}]
+EOF"#
+            ),
+        );
+        let prs = list_open_with(&cli, &checkout, TIMEOUT).unwrap();
+        assert_eq!(prs.len(), 2, "the unsafe URL is dropped");
+        assert_eq!(prs[0].to_string(), "#42 Add webhooks · feature/webhooks");
+        assert_eq!(
+            prs[0].head,
+            PullRequestHead {
+                number: 42,
+                branch: "feature/webhooks".into(),
+                fork: false,
+                repository: "https://github.com/acme/widgets".into(),
+            }
+        );
+        assert_eq!(prs[1].to_string(), "#43 Fix typo · main (fork)");
+        assert_eq!(prs[1].head.local_branch(), "pr-43");
+
+        // Unlike the badges, the user asked for this list, so failures explain why.
+        let failing = script(dir.path(), "gh-failing", "echo 'gh auth login' >&2\nexit 4");
+        let error = list_open_with(&failing, &checkout, TIMEOUT).unwrap_err();
+        assert_eq!(error, "gh pr list failed: gh auth login");
     }
 
     #[test]
