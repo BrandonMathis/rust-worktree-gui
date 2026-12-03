@@ -1,7 +1,7 @@
 //! The sidebar: project and worktree rows, its toolbar, and the hover preview
 //! shown while it is hidden.
 
-use super::project_list::{GRIP_WIDTH, reorderable};
+use super::reorderable::{GRIP_WIDTH, Grab, Slot, reorderable};
 use super::row_badge::with_badge;
 use super::widgets::{MenuTarget, icon_button, settings_button, single_line, with_row_menu};
 use super::{App, Message, Project, ProjectId, Selection};
@@ -286,7 +286,7 @@ impl App {
             let mut header = row![].align_y(Center);
             if self.projects.len() > 1 {
                 // The button's 4px left padding and the grip slot together
-                // define the grab area (see project_list::GRIP_WIDTH).
+                // define the grab area (see reorderable::GRIP_WIDTH).
                 header =
                     header.push(container(icons::grip(13, p.muted())).center_x(GRIP_WIDTH - 4));
             }
@@ -335,7 +335,7 @@ impl App {
                 groups.push((project.id, group.into()));
                 continue;
             }
-            let mut children = column![].spacing(1);
+            let mut children = column![];
             if project.worktrees().is_empty() {
                 children = children.push(
                     text(if project.refresh_id.is_some() {
@@ -349,6 +349,7 @@ impl App {
             }
             let selected_path = selection.and_then(|s| s.worktree.as_deref());
             let listing = project.sidebar_rows(selected_path);
+            let mut rows = Vec::with_capacity(listing.rows.len());
             for tree in listing.rows {
                 let active = selected_path == Some(tree.path.as_path());
                 let pr = project.pull_request(&tree.path);
@@ -413,13 +414,30 @@ impl App {
                 let badge = agent
                     .map(|badge| badge.view(11, p))
                     .or_else(|| session.map(|badge| badge.view(11, p)));
-                children = children.push(match badge {
+                let row = match badge {
                     Some(badge) => with_badge(row, badge),
                     None => row,
-                });
+                };
+                // The rename field belongs to its row, so it moves with it and
+                // can't start a drag (see `Grab`).
+                let mut item = column![row];
                 if let Some(editor) = editor {
-                    children = children.push(editor);
+                    item = item.push(editor);
                 }
+                rows.push((tree.path.clone(), item.into()));
+            }
+            if !rows.is_empty() {
+                let id = project.id;
+                children = children.push(reorderable(
+                    rows,
+                    Grab::Row,
+                    move |source, slot| Message::ReorderWorktree {
+                        project: id,
+                        source,
+                        slot,
+                    },
+                    p.purple,
+                ));
             }
             if listing.collapsible {
                 children = children.push(show_more_button(project.id, listing.hidden, p));
@@ -446,7 +464,18 @@ impl App {
             .color(p.muted())
             .into()
         } else {
-            reorderable(groups, p.purple)
+            reorderable(
+                groups,
+                Grab::Grip,
+                |source, slot| Message::ReorderProject {
+                    source,
+                    before: match slot {
+                        Slot::Before(id) => Some(id),
+                        Slot::After(_) => None,
+                    },
+                },
+                p.purple,
+            )
         };
         // The Settings gear sits in the bottom-left corner, below the list.
         container(

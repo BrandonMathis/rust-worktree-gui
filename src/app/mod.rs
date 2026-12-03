@@ -19,7 +19,7 @@
 //! | `creation` | The New Project / New Worktree form (a nested component) |
 //! | `managed` | Managed worktrees: the agent pane and its bridge sessions |
 //! | `sidebar` | Sidebar state and view |
-//! | `project_list` | Sidebar project drag-and-drop |
+//! | `reorderable` | Sidebar drag-and-drop for projects and worktrees |
 //! | `view` | The window layout, workspace and worktree header |
 //! | `widgets` | Small shared view helpers |
 //! | `perf` | Hooks for the keystroke-latency harness (`--features perf` only) |
@@ -34,9 +34,9 @@ mod creation;
 mod managed;
 #[cfg(feature = "perf")]
 mod perf;
-mod project_list;
 mod projects;
 mod pull_requests;
+mod reorderable;
 mod row_badge;
 mod sessions;
 mod sidebar;
@@ -68,6 +68,7 @@ use iced_term::settings::BackendSettings;
 use managed::Managed;
 pub use managed::ManagedMessage;
 use projects::RefreshKind;
+pub use reorderable::Slot;
 use sessions::Session;
 use sidebar::SidebarPreview;
 pub use sidebar::SidebarZone;
@@ -151,6 +152,9 @@ struct Project {
     worktree_names: BTreeMap<PathBuf, String>,
     /// Worktrees that show a managed agent instead of a terminal.
     managed: BTreeSet<PathBuf>,
+    /// The worktree order the user dragged into, top first (see
+    /// `Project::ordered_worktrees`).
+    worktree_order: Vec<PathBuf>,
     expanded: bool,
     /// Lists every worktree instead of the first `WORKTREE_LIMIT` (not saved).
     show_all_worktrees: bool,
@@ -238,6 +242,12 @@ pub enum Message {
     ReorderProject {
         source: ProjectId,
         before: Option<ProjectId>,
+    },
+    /// Moves a worktree next to another one of the same project.
+    ReorderWorktree {
+        project: ProjectId,
+        source: PathBuf,
+        slot: Slot<PathBuf>,
     },
     SelectWorktree(ProjectId, PathBuf),
     PullRequestsListed(ProjectId, u64, Option<Vec<PullRequest>>),

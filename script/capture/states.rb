@@ -50,7 +50,7 @@ module CaptureStates
       size: "1120x720",
       covers: %w[
         src/app/view.rs src/app/sidebar.rs src/app/widgets.rs src/app/pull_requests.rs
-        src/app/sessions.rs src/app/terminal_pane.rs src/app/project_list.rs src/row_menu.rs
+        src/app/sessions.rs src/app/terminal_pane.rs src/app/reorderable.rs src/row_menu.rs
         src/app/row_badge.rs
         src/terminal.rs src/terminal_config.rs vendor/iced_term/src/**/*
       ],
