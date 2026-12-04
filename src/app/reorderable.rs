@@ -16,7 +16,9 @@ pub(super) const GRIP_WIDTH: u32 = 22;
 const ROW_MENU_WIDTH: f32 = 28.0;
 /// How far a pressed row must move before it is dragged rather than clicked.
 const DRAG_THRESHOLD: f32 = 4.0;
-const LINE_HEIGHT: f32 = 2.0;
+/// Thickness of the insertion line, which is also the gap the list leaves
+/// between and around its items so the line has room.
+pub(super) const LINE_HEIGHT: f32 = 2.0;
 
 /// Which part of an item starts a drag. Either way it is the item's first
 /// child (a project's header, a worktree's row), so controls that follow it,
@@ -328,8 +330,19 @@ impl<K: Clone + Ord + 'static> Widget<Message, Theme, Renderer> for Reorderable<
                     Drag::Idle | Drag::Cancelled => {}
                 }
             }
-            Event::Mouse(mouse::Event::CursorMoved { position }) => match &state.drag {
-                Drag::Pressed { id, origin } if origin.distance(*position) > DRAG_THRESHOLD => {
+            // Measure the movement with `cursor`, as the press was. The event
+            // carries the position in the window, but the scrollable around
+            // the list shifts `cursor` by how far it is scrolled, so the two
+            // differ in a scrolled list and every click there looked like a
+            // drag. `land` keeps the position readable once the pointer has
+            // left the list.
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => match &state.drag {
+                Drag::Pressed { id, origin }
+                    if cursor
+                        .land()
+                        .position()
+                        .is_some_and(|point| origin.distance(point) > DRAG_THRESHOLD) =>
+                {
                     state.drag = Drag::Dragging(id.clone());
                     shell.request_redraw();
                 }
@@ -682,5 +695,71 @@ mod tests {
         assert!(send(release(), 180.0, 70.0).is_empty());
         send(press(), 180.0, 14.0);
         assert!(selected(&send(release(), 180.0, 14.0), &a));
+    }
+
+    #[test]
+    fn a_row_in_a_scrolled_list_still_clicks() {
+        use std::path::PathBuf;
+
+        let project = ProjectId(1);
+        // Twelve 24px rows don't fit in the 180px harness, so the list scrolls.
+        let paths: Vec<PathBuf> = (0..12).map(|n| PathBuf::from(format!("/{n}"))).collect();
+        let rows = paths
+            .iter()
+            .map(|path| {
+                let row = button(Space::new())
+                    .height(24)
+                    .width(Fill)
+                    .on_press(Message::SelectWorktree(project, path.clone()));
+                (path.clone(), column![row].into())
+            })
+            .collect();
+        let mut send = harness(reorderable(
+            rows,
+            Grab::Row,
+            move |source, slot| Message::ReorderWorktree {
+                project,
+                source,
+                slot,
+            },
+            Color::WHITE,
+        ));
+        let press = || Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let release = || Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        // The event carries the pointer's position in the window, as the real
+        // runtime sends it, whatever the scroll position.
+        let moved = |x, y| {
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(x, y),
+            })
+        };
+        send(
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -78.0 },
+            }),
+            50.0,
+            40.0,
+        );
+
+        // Scrolled 78px, row 4 is at y 28–52. macOS reports the pointer's
+        // position again before the release, even when it hasn't moved.
+        send(press(), 50.0, 40.0);
+        send(moved(50.0, 40.0), 50.0, 40.0);
+        let clicked = send(release(), 50.0, 40.0);
+        assert!(
+            matches!(&clicked[..], [Message::SelectWorktree(_, path)] if *path == paths[4]),
+            "{clicked:?}"
+        );
+
+        // A real drag there still moves the row: y 100 is the lower half of
+        // row 6, so it lands before row 7.
+        send(press(), 50.0, 40.0);
+        send(moved(50.0, 100.0), 50.0, 100.0);
+        let dropped = send(release(), 50.0, 100.0);
+        assert!(
+            matches!(&dropped[..], [Message::ReorderWorktree { source, slot, .. }]
+                if *source == paths[4] && *slot == Slot::Before(paths[7].clone())),
+            "{dropped:?}"
+        );
     }
 }
