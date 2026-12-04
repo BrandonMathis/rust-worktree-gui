@@ -58,22 +58,36 @@ impl Project {
         self.inventory.as_deref().unwrap_or_default()
     }
 
-    /// Every worktree in the order the sidebar lists them. Worktrees the user
-    /// hasn't dragged (all of them, until the first drag) come first, newest
-    /// first by when their directory was created. The ones the user dragged
-    /// follow in the saved order. So a worktree created after a drag still
-    /// appears at the top.
+    /// The repository's main checkout, which the sidebar marks with the home
+    /// icon. `git worktree list` always lists it first.
+    pub(super) fn main_worktree(&self) -> Option<&Worktree> {
+        self.worktrees().first()
+    }
+
+    /// Every worktree in the order the sidebar lists them. The main checkout
+    /// is always first: it can't be dragged and nothing can be put above it.
+    /// Then come the worktrees the user hasn't dragged (all of them, until
+    /// the first drag), newest first by when their directory was created.
+    /// The ones the user dragged follow in the saved order. So a worktree
+    /// created after a drag still appears above the dragged ones.
     pub(super) fn ordered_worktrees(&self) -> Vec<&Worktree> {
+        let main = self.main_worktree().map(|tree| &tree.path);
         let mut trees: Vec<&Worktree> = self.worktrees().iter().collect();
-        // `None` sorts before `Some`, so unsaved worktrees lead. `Reverse`
-        // puts the newest first, and a missing time after any known one.
-        // The sort is stable (ties keep Git's order) and finds each key once.
+        // Tuples compare field by field. `false` sorts before `true`, so the
+        // main checkout leads. `None` sorts before `Some`, so unsaved
+        // worktrees come next. `Reverse` puts the newest first, and a missing
+        // time after any known one. The sort is stable (ties keep Git's
+        // order) and finds each key once.
         trees.sort_by_cached_key(|tree| {
             let saved = self
                 .worktree_order
                 .iter()
                 .position(|path| *path == tree.path);
-            (saved, std::cmp::Reverse(tree.created))
+            (
+                Some(&tree.path) != main,
+                saved,
+                std::cmp::Reverse(tree.created),
+            )
         });
         trees
     }
@@ -372,7 +386,9 @@ impl App {
 
     /// Moves a worktree next to another one of the same project, and saves the
     /// project's whole order (every worktree Git lists, including unavailable
-    /// ones) with its bookmark. Paths Git no longer lists drop out of it.
+    /// ones) with its bookmark. Paths Git no longer lists drop out of it. The
+    /// main checkout isn't part of that order: it stays first, so a request
+    /// to move it, or to drop a worktree next to it, does nothing.
     pub(super) fn reorder_worktree(
         &mut self,
         id: ProjectId,
@@ -382,9 +398,11 @@ impl App {
         let Some(project) = self.projects.iter().find(|p| p.id == id) else {
             return Ok(());
         };
+        let main = project.main_worktree().map(|tree| tree.path.as_path());
         let current: Vec<PathBuf> = project
             .ordered_worktrees()
             .into_iter()
+            .filter(|tree| Some(tree.path.as_path()) != main)
             .map(|tree| tree.path.clone())
             .collect();
         let mut order = current.clone();
@@ -396,7 +414,8 @@ impl App {
             Slot::Before(path) => (path, false),
             Slot::After(path) => (path, true),
         };
-        // Dropped next to a worktree that is gone (or itself): nothing to do.
+        // Dropped next to a worktree that is gone, the main checkout or
+        // itself: nothing to do.
         let Some(at) = order.iter().position(|path| path == target) else {
             return Ok(());
         };

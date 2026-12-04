@@ -357,27 +357,23 @@ fn worktrees_are_listed_newest_first_until_the_user_drags_them_into_a_saved_orde
             _ => None,
         };
     }
-    // Newest first; a worktree whose birth time is unknown goes last.
-    assert_eq!(worktree_order(&app), [&linked, &older, &root, &undated]);
+    // The main checkout, then newest first; a worktree whose birth time is
+    // unknown goes last.
+    assert_eq!(worktree_order(&app), [&root, &linked, &older, &undated]);
 
     app.select(id, Some(linked.clone()));
     app.console = ConsoleState::Connecting(9);
     let selection = app.selection.clone();
     for (source, slot, expected) in [
         (
-            &root,
-            Slot::Before(linked.clone()),
-            [&root, &linked, &older, &undated],
-        ),
-        (
             &undated,
             Slot::Before(linked.clone()),
             [&root, &undated, &linked, &older],
         ),
         (
-            &root,
+            &linked,
             Slot::After(older.clone()),
-            [&undated, &linked, &older, &root],
+            [&root, &undated, &older, &linked],
         ),
     ] {
         let task = app.update(Message::ReorderWorktree {
@@ -399,18 +395,54 @@ fn worktrees_are_listed_newest_first_until_the_user_drags_them_into_a_saved_orde
     let newer = add_worktrees(&mut restored, &linked, 1, true).remove(0);
     assert_eq!(
         worktree_order(&restored),
-        [&newer, &undated, &linked, &older, &root]
+        [&root, &newer, &undated, &older, &linked]
     );
+}
+
+#[test]
+fn the_main_checkout_is_always_listed_first_and_cannot_be_reordered() {
+    let (_tmp, mut app, id, root, linked) = app_with_linked_checkout();
+    let extra = add_worktrees(&mut app, &linked, 1, true).remove(0);
+    // The linked checkout is newer than the main one, which still leads.
+    assert_eq!(worktree_order(&app), [&root, &linked, &extra]);
+
+    // It can't be moved, and nothing can be dropped next to it.
+    for (source, slot) in [
+        (&root, Slot::After(extra.clone())),
+        (&extra, Slot::Before(root.clone())),
+        (&extra, Slot::After(root.clone())),
+    ] {
+        let _ = app.update(Message::ReorderWorktree {
+            project: id,
+            source: source.clone(),
+            slot,
+        });
+        assert_eq!(worktree_order(&app), [&root, &linked, &extra]);
+        assert!(
+            app.projects[0].worktree_order.is_empty(),
+            "nothing is saved"
+        );
+    }
+
+    // An order saved before the main checkout was pinned may list it anywhere.
+    app.projects[0].worktree_order = vec![extra.clone(), root.clone(), linked.clone()];
+    assert_eq!(worktree_order(&app), [&root, &extra, &linked]);
+
+    // The next drag saves an order without it.
+    let _ = app.update(Message::ReorderWorktree {
+        project: id,
+        source: linked.clone(),
+        slot: Slot::Before(extra.clone()),
+    });
+    assert_eq!(worktree_order(&app), [&root, &linked, &extra]);
+    assert_eq!(app.projects[0].worktree_order, [linked, extra]);
 }
 
 #[test]
 fn a_failed_worktree_reorder_keeps_the_order_and_shows_the_error() {
     let (tmp, mut app, id, root, linked) = app_with_linked_checkout();
-    assert_eq!(
-        worktree_order(&app),
-        [&linked, &root],
-        "the linked checkout is newer"
-    );
+    let extra = add_worktrees(&mut app, &linked, 1, true).remove(0);
+    assert_eq!(worktree_order(&app), [&root, &linked, &extra]);
     // Put a directory at the file path so the atomic rename cannot succeed.
     let path = tmp.path().join("config/projects.json");
     std::fs::remove_file(&path).unwrap();
@@ -419,7 +451,7 @@ fn a_failed_worktree_reorder_keeps_the_order_and_shows_the_error() {
     let _ = app.update(Message::ReorderWorktree {
         project: id,
         source: linked.clone(),
-        slot: Slot::Before(root.clone()),
+        slot: Slot::Before(extra.clone()),
     });
     assert!(
         app.notice.is_none(),
@@ -427,11 +459,11 @@ fn a_failed_worktree_reorder_keeps_the_order_and_shows_the_error() {
     );
     let _ = app.update(Message::ReorderWorktree {
         project: id,
-        source: root.clone(),
+        source: extra.clone(),
         slot: Slot::Before(linked.clone()),
     });
     assert!(app.notice.as_ref().unwrap().contains("Could not save"));
-    assert_eq!(worktree_order(&app), [&linked, &root]);
+    assert_eq!(worktree_order(&app), [&root, &linked, &extra]);
 }
 
 #[test]
@@ -1521,10 +1553,9 @@ fn unavailable_worktrees_leave_the_sidebar_for_a_list_in_the_project_menu() {
     };
 
     // Only available worktrees are listed, and they don't count toward the limit.
-    // The linked checkout was created after the main one, so it leads.
     assert_eq!(
         sidebar_listing(&app, &root),
-        (vec![linked.clone(), root.clone()], 0)
+        (vec![root.clone(), linked.clone()], 0)
     );
     assert!(!app.projects[0].sidebar_rows(Some(&root)).collapsible);
     // A selected worktree stays listed even when it becomes unavailable.
