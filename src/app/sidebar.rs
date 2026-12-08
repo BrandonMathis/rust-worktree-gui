@@ -1,7 +1,7 @@
 //! The sidebar: project and worktree rows, its toolbar, and the hover preview
 //! shown while it is hidden.
 
-use super::reorderable::{GRIP_WIDTH, Grab, Slot, reorderable};
+use super::reorderable::{GRIP_WIDTH, Grab, LINE_HEIGHT, Slot, reorderable};
 use super::widgets::{MenuTarget, icon_button, settings_button, single_line, with_row_menu};
 use super::{App, Message, Project, ProjectId, Selection};
 use crate::create::ProjectChoice;
@@ -143,8 +143,7 @@ impl Project {
     /// Picks the single sidebar icon for `tree`. Precedence: unavailable, then
     /// the main checkout, then the PR state, then a plain worktree.
     pub(super) fn worktree_icon(&self, tree: &Worktree) -> WorktreeIcon {
-        // `git worktree list` always lists the main worktree first.
-        let is_main = self.worktrees().first().map(|main| &main.path) == Some(&tree.path);
+        let is_main = self.main_worktree().map(|main| &main.path) == Some(&tree.path);
         if tree.unavailable_reason().is_some() {
             WorktreeIcon::Unavailable
         } else if is_main {
@@ -426,6 +425,15 @@ impl App {
                     item = item.push(editor);
                 }
                 rows.push((tree.path.clone(), item.into()));
+            }
+            // The main checkout is always listed first (see
+            // `Project::ordered_worktrees`). It sits above the draggable rows
+            // rather than among them, so it can't be dragged and nothing can
+            // be dropped above it. The padding matches the gap between rows.
+            let main = project.main_worktree().map(|tree| &tree.path);
+            if rows.first().is_some_and(|(path, _)| Some(path) == main) {
+                let (_, home) = rows.remove(0);
+                children = children.push(container(home).padding(iced::padding::top(LINE_HEIGHT)));
             }
             if !rows.is_empty() {
                 let id = project.id;
